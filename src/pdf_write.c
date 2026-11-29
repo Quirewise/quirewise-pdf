@@ -4,6 +4,8 @@
 #include <string.h>
 
 #include "quirewise/core/flate.h"
+#include "quirewise/base/ccitt.h"
+#include "quirewise/base/jbig2.h"
 #include "quirewise/pdf/pdf.h"
 #include "font/pdf_font.h"
 #include "pdf_internal.h"
@@ -73,6 +75,8 @@ typedef struct QwPdfWImage {
     unsigned width;
     unsigned height;
     int jpeg;       /* 1 = DCTDecode, 0 = raw RGB */
+    int ccitt;      /* 1 = CCITTFaxDecode (1-bit image) */
+    int jbig2;      /* 1 = JBIG2Decode (1-bit image) */
     int components; /* JPEG components: 1 gray, 3 RGB */
 } QwPdfWImage;
 
@@ -86,6 +90,8 @@ typedef struct QwPdfWriter {
     double cursor_x;
     double cursor_y;
     int warned_image;
+    int warned_glyph;
+    int pdfa;
 } QwPdfWriter;
 
 /* ---------------------------------------------------------- base fonts --- */
@@ -455,6 +461,78 @@ static void qw_pdfw_add_glyph(QwPdfWGlyphs *glyphs, uint16_t gid,
     glyphs->count++;
 }
 
+/*
+ * Replaces characters that the target embedded face cannot render with '?'.
+ * PDF/A forbids references to the .notdef glyph, and a substitution keeps the
+ * page valid; the caller reports the truncation as a warning.
+ */
+static char *qw_pdfw_sanitize_text(QwArena *arena, const char *text,
+                                   size_t size, const QwPdfFont *font,
+                                   int *changed) {
+    QwBuffer out;
+    const unsigned char *cursor = (const unsigned char *)text;
+    size_t consumed = 0u;
+    if (arena == NULL || text == NULL || font == NULL) {
+        return NULL;
+    }
+    qw_buffer_init(&out);
+    while (cursor != NULL && *cursor != '\0' && consumed < size) {
+        unsigned char c = *cursor;
+        uint32_t code;
+        size_t length;
+        if (c < 0x80u) {
+            code = c;
+            length = 1u;
+        } else if ((c & 0xE0u) == 0xC0u && cursor[1] != '\0') {
+            code = ((uint32_t)(c & 0x1Fu) << 6) |
+                   ((uint32_t)cursor[1] & 0x3Fu);
+            length = 2u;
+        } else if ((c & 0xF0u) == 0xE0u && cursor[1] != '\0' &&
+                   cursor[2] != '\0') {
+            code = ((uint32_t)(c & 0x0Fu) << 12) |
+                   (((uint32_t)cursor[1] & 0x3Fu) << 6) |
+                   ((uint32_t)cursor[2] & 0x3Fu);
+            length = 3u;
+        } else if ((c & 0xF8u) == 0xF0u && cursor[1] != '\0' &&
+                   cursor[2] != '\0' && cursor[3] != '\0') {
+            code = ((uint32_t)(c & 0x07u) << 18) |
+                   (((uint32_t)cursor[1] & 0x3Fu) << 12) |
+                   (((uint32_t)cursor[2] & 0x3Fu) << 6) |
+                   ((uint32_t)cursor[3] & 0x3Fu);
+            length = 4u;
+        } else {
+            code = 0xFFFDu;
+            length = 1u;
+        }
+        if (code != '?' && qw_pdf_font_gid(font, code) == 0u) {
+            if (qw_buffer_append_byte(&out, '?') != QW_STATUS_OK) {
+                qw_buffer_free(&out);
+                return NULL;
+            }
+            if (changed != NULL) {
+                *changed = 1;
+            }
+        } else if (qw_buffer_append(&out, cursor, length) != QW_STATUS_OK) {
+            qw_buffer_free(&out);
+            return NULL;
+        }
+        cursor += length;
+        consumed += length;
+    }
+    if (qw_buffer_append_byte(&out, '\0') != QW_STATUS_OK) {
+        qw_buffer_free(&out);
+        return NULL;
+    }
+    {
+        char *copy = (char *)qw_arena_alloc(arena, out.size, 1);
+        if (copy != NULL) {
+            memcpy(copy, out.data, out.size);
+        }
+        qw_buffer_free(&out);
+        return copy;
+    }
+}
+
 static void qw_pdfw_collect_cjk_text(const char *text, QwPdfWGlyphs *glyphs) {
     const unsigned char *cursor = (const unsigned char *)text;
     if (cursor == NULL || qw_pdfw_cjk_font == NULL) {
@@ -523,6 +601,10 @@ static void qw_pdfw_collect_cjk_flow(const QwFlowView *flow,
                         block->table.cells[cell_index].text, glyphs);
                 }
             }
+            if (block->figure.image.alt != NULL &&
+                qw_pdfw_text_needs_cjk(block->figure.image.alt)) {
+                qw_pdfw_collect_cjk_text(block->figure.image.alt, glyphs);
+            }
         }
     }
 }
@@ -540,6 +622,20 @@ static void qw_pdfw_collect_flow(const QwFlowView *flow, QwPdfWGlyphs *glyphs) {
             size_t cell_index;
             for (run_index = 0; run_index < block->run_count; run_index++) {
                 qw_pdfw_collect_text(block->runs[run_index].text, glyphs);
+            }
+            if (block->kind == QW_BLOCK_LIST) {
+                /* The renderer synthesises the marker, so it is not part of
+                 * any run: collect it here or the subset misses its glyph. */
+                char marker[32];
+                if (block->list.kind == QW_LIST_ORDERED) {
+                    snprintf(marker, sizeof(marker), "%lu.",
+                             (unsigned long)(block->list.ordinal > 0
+                                                 ? block->list.ordinal
+                                                 : 1));
+                } else {
+                    snprintf(marker, sizeof(marker), "\xE2\x80\xA2");
+                }
+                qw_pdfw_collect_text(marker, glyphs);
             }
             for (cell_index = 0; cell_index < block->table.cell_count;
                  cell_index++) {
@@ -826,7 +922,96 @@ static int qw_pdfw_png_unfilter(const uint8_t *raw, size_t raw_size,
     return 1;
 }
 
+static int qw_pdfw_png_bilevel(QwArena *arena, const uint8_t *samples,
+                               int color_type, int channels, unsigned width,
+                               unsigned height, int allow_jbig2,
+                               QwPdfWImage *out) {
+    size_t pixels = (size_t)width * (size_t)height;
+    size_t stride = qwbase_ccitt_row_bytes(width);
+    size_t packed_size = stride * (size_t)height;
+    uint8_t *packed;
+    uint8_t *ccitt = NULL;
+    size_t ccitt_size = 0u;
+    uint8_t *jbig2 = NULL;
+    size_t jbig2_size = 0u;
+    unsigned x;
+    unsigned y;
+    if (width == 0u || height == 0u) {
+        return 0;
+    }
+    for (y = 0; y < height; y++) {
+        for (x = 0; x < width; x++) {
+            const uint8_t *pixel =
+                samples + ((size_t)y * width + x) * (size_t)channels;
+            unsigned value = pixel[0];
+            int c;
+            if (value != 0u && value != 255u) {
+                return 0;
+            }
+            for (c = 1; c < channels; c++) {
+                if (pixel[c] != (uint8_t)value) {
+                    return 0;
+                }
+            }
+        }
+    }
+    (void)color_type;
+    packed = (uint8_t *)qw_arena_zalloc(arena, packed_size, 1);
+    if (packed == NULL) {
+        return 0;
+    }
+    for (y = 0; y < height; y++) {
+        for (x = 0; x < width; x++) {
+            if (samples[((size_t)y * width + x) * (size_t)channels] == 0u) {
+                packed[(size_t)y * stride + (size_t)x / 8u] |=
+                    (uint8_t)(0x80u >> (x & 7u));
+            }
+        }
+    }
+    {
+        size_t bound = qwbase_ccitt_g4_bound(width, height);
+        if (bound == 0u) {
+            return 0;
+        }
+        ccitt = (uint8_t *)qw_arena_alloc(arena, bound, 1);
+        if (ccitt == NULL ||
+            !qwbase_ccitt_g4_encode(packed, packed_size, width, height, ccitt,
+                                    bound, &ccitt_size) ||
+            ccitt_size == 0u) {
+            return 0;
+        }
+    }
+    if (allow_jbig2) {
+        size_t bound = qwbase_jbig2_encode_bound(width, height);
+        jbig2 = (uint8_t *)qw_arena_alloc(arena, bound, 1);
+        if (jbig2 != NULL &&
+            qwbase_jbig2_encode(packed, packed_size, width, height, jbig2,
+                                bound, &jbig2_size) &&
+            jbig2_size != 0u && jbig2_size < ccitt_size) {
+            out->data = jbig2;
+            out->size = jbig2_size;
+            out->ccitt = 0;
+            out->jbig2 = 1;
+        } else {
+            jbig2 = NULL;
+            jbig2_size = 0u;
+        }
+    }
+    if (jbig2 == NULL) {
+        out->data = ccitt;
+        out->size = ccitt_size;
+        out->ccitt = 1;
+        out->jbig2 = 0;
+    }
+    out->width = width;
+    out->height = height;
+    out->jpeg = 0;
+    out->components = 1;
+    (void)pixels;
+    return 1;
+}
 static int qw_pdfw_png_decode(QwArena *arena, const QwImage *image,
+                              int allow_jbig2,
                               QwPdfWImage *out) {
     const uint8_t *data = image->data;
     size_t size = image->size;
@@ -962,6 +1147,12 @@ static int qw_pdfw_png_decode(QwArena *arena, const QwImage *image,
         }
     }
     qw_buffer_free(&inflated);
+    memset(out, 0, sizeof(*out));
+    if ((color_type == 0 || color_type == 2) &&
+        qw_pdfw_png_bilevel(arena, unfiltered, color_type, channels, width,
+                            height, allow_jbig2, out)) {
+        return 1;
+    }
     out->data = rgb;
     out->size = pixels * 3u;
     out->width = width;
@@ -1024,7 +1215,8 @@ static long qw_pdfw_add_image(QwPdfWriter *writer, const QwImage *image) {
     memset(&decoded, 0, sizeof(decoded));
     if (image->size >= 8u &&
         memcmp(image->data, "\x89PNG\r\n\x1a\n", 8u) == 0) {
-        if (!qw_pdfw_png_decode(writer->arena, image, &decoded)) {
+        if (!qw_pdfw_png_decode(writer->arena, image, !writer->pdfa,
+                            &decoded)) {
             return -1;
         }
     } else if (image->size >= 2u && image->data[0] == 0xFFu &&
@@ -1062,6 +1254,7 @@ static long qw_pdfw_add_image(QwPdfWriter *writer, const QwImage *image) {
             writer->images[index].width == decoded.width &&
             writer->images[index].height == decoded.height &&
             writer->images[index].jpeg == decoded.jpeg &&
+            writer->images[index].ccitt == decoded.ccitt &&
             memcmp(writer->images[index].data, decoded.data, decoded.size) ==
                 0) {
             return (long)index;
@@ -1198,9 +1391,27 @@ static int qw_pdfw_text_at(QwPdfWriter *writer, double x, double y_from_top,
     qw_buffer_init(&encoded);
     {
         char *copy = qw_arena_strndup(writer->arena, text, size);
+        int glyph_lossy = 0;
+        const QwPdfFont *face = use_cjk ? qw_pdfw_cjk_font
+                                        : qw_pdfw_embedded_font;
         if (copy == NULL) {
             qw_buffer_free(&encoded);
             return QW_STATUS_ERR_OUT_OF_MEMORY;
+        }
+        if (face != NULL) {
+            char *sanitized = qw_pdfw_sanitize_text(writer->arena, copy, size,
+                                                    face, &glyph_lossy);
+            if (sanitized != NULL) {
+                copy = sanitized;
+            }
+        }
+        if (glyph_lossy && writer->report != NULL && !writer->warned_glyph) {
+            writer->warned_glyph = 1;
+            qw_report_add_warning(
+                writer->report, "pdf/glyph_substitution",
+                "characters without a glyph in the embedded font were written "
+                "as '?'",
+                NULL);
         }
         qw_pdfw_printf(&page->content, "BT /%s %.2f Tf %.2f %.2f Td ",
                         qw_pdfw_font_resources[font], font_size, x,
@@ -1682,6 +1893,111 @@ static int qw_pdfw_block(QwPdfWriter *writer, const QwBlock *block,
 
 /* ------------------------------------------------------------- document --- */
 
+/* UTF-8 -> UTF-16BE hex string for metadata; plain literal for ASCII. */
+static int qw_pdfw_has_non_ascii(const char *text) {
+    const unsigned char *cursor = (const unsigned char *)text;
+    while (cursor != NULL && *cursor != '\0') {
+        if (*cursor >= 0x80u) {
+            return 1;
+        }
+        cursor++;
+    }
+    return 0;
+}
+
+static void qw_pdfw_utf16_hex(QwBuffer *out, const char *text) {
+    static const char hex[] = "0123456789ABCDEF";
+    const unsigned char *cursor = (const unsigned char *)text;
+    qw_buffer_append_byte(out, '<');
+    while (cursor != NULL && *cursor != '\0') {
+        uint32_t code;
+        if (*cursor < 0x80u) {
+            code = *cursor;
+            cursor += 1;
+        } else if ((*cursor & 0xE0u) == 0xC0u && cursor[1] != '\0') {
+            code = ((uint32_t)(*cursor & 0x1Fu) << 6) |
+                   ((uint32_t)cursor[1] & 0x3Fu);
+            cursor += 2;
+        } else if ((*cursor & 0xF0u) == 0xE0u && cursor[1] != '\0' &&
+                   cursor[2] != '\0') {
+            code = ((uint32_t)(*cursor & 0x0Fu) << 12) |
+                   (((uint32_t)cursor[1] & 0x3Fu) << 6) |
+                   ((uint32_t)cursor[2] & 0x3Fu);
+            cursor += 3;
+        } else {
+            code = 0xFFFDu;
+            cursor += 1;
+        }
+        if (code > 0xFFFFu) {
+            uint32_t value = code - 0x10000u;
+            uint16_t high = (uint16_t)(0xD800u + (value >> 10));
+            uint16_t low = (uint16_t)(0xDC00u + (value & 0x3FFu));
+            qw_pdfw_printf(out, "%c%c%c%c", hex[(high >> 12) & 0xFu],
+                           hex[(high >> 8) & 0xFu], hex[(high >> 4) & 0xFu],
+                           hex[high & 0xFu]);
+            qw_pdfw_printf(out, "%c%c%c%c", hex[(low >> 12) & 0xFu],
+                           hex[(low >> 8) & 0xFu], hex[(low >> 4) & 0xFu],
+                           hex[low & 0xFu]);
+        } else {
+            unsigned unit = (unsigned)code;
+            qw_pdfw_printf(out, "%c%c%c%c", hex[(unit >> 12) & 0xFu],
+                           hex[(unit >> 8) & 0xFu], hex[(unit >> 4) & 0xFu],
+                           hex[unit & 0xFu]);
+        }
+    }
+    qw_buffer_append_byte(out, '>');
+    (void)hex;
+}
+
+static void qw_pdfw_info_string(QwBuffer *out, const char *text) {
+    if (text == NULL || text[0] == '\0') {
+        return;
+    }
+    if (qw_pdfw_has_non_ascii(text)) {
+        QwBuffer hex;
+        size_t index;
+        qw_buffer_init(&hex);
+        qw_pdfw_utf16_hex(&hex, text);
+        qw_buffer_append_byte(out, '<');
+        qw_pdfw_puts(out, "FEFF");
+        for (index = 0; index < hex.size; index++) {
+            if (hex.data[index] != '<' && hex.data[index] != '>') {
+                qw_buffer_append_byte(out, hex.data[index]);
+            }
+        }
+        qw_buffer_append_byte(out, '>');
+        qw_buffer_free(&hex);
+        return;
+    }
+    qw_pdfw_string(out, text, NULL);
+}
+
+static void qw_pdfw_xml_text(QwBuffer *out, const char *text) {
+    const char *cursor = text != NULL ? text : "";
+    for (; *cursor != '\0'; cursor++) {
+        switch (*cursor) {
+        case '&':
+            qw_pdfw_puts(out, "&amp;");
+            break;
+        case '<':
+            qw_pdfw_puts(out, "&lt;");
+            break;
+        case '>':
+            qw_pdfw_puts(out, "&gt;");
+            break;
+        case '"':
+            qw_pdfw_puts(out, "&quot;");
+            break;
+        case '\'':
+            qw_pdfw_puts(out, "&apos;");
+            break;
+        default:
+            qw_buffer_append_byte(out, (uint8_t)*cursor);
+            break;
+        }
+    }
+}
+
 static int qw_pdfw_write_info(QwBuffer *out, const QwMetadata *metadata) {
     int first = 1;
     qw_pdfw_puts(out, "<<");
@@ -1703,7 +2019,7 @@ static int qw_pdfw_write_info(QwBuffer *out, const QwMetadata *metadata) {
                     qw_pdfw_puts(out, " ");
                 }
                 qw_pdfw_printf(out, "%s ", fields[i].key);
-                qw_pdfw_string(out, values[i], NULL);
+                qw_pdfw_info_string(out, values[i]);
                 first = 0;
             }
         }
@@ -1752,18 +2068,22 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
     size_t intent_object = 0u;
     (void)provider;
     if (options != NULL && options->profile != NULL) {
-        if (strcmp(options->profile, "pdf/a-2b") != 0 &&
+        if (strcmp(options->profile, "pdf/a-1b") != 0 &&
+            strcmp(options->profile, "pdf/a-2b") != 0 &&
             strcmp(options->profile, "pdf/a-3b") != 0) {
             if (report != NULL) {
                 qw_report_add_error(
                     report, QW_STATUS_ERR_UNSUPPORTED,
                     "pdf/profile_unsupported",
-                    "only PDF/A-2b and PDF/A-3b output are implemented");
+                    "only PDF/A-1b, PDF/A-2b and PDF/A-3b output are "
+                    "implemented");
             }
             return QW_STATUS_ERR_UNSUPPORTED;
         }
         pdfa = 1;
-        pdfa_part = strcmp(options->profile, "pdf/a-3b") == 0 ? 3 : 2;
+        pdfa_part = strcmp(options->profile, "pdf/a-3b") == 0   ? 3
+                    : strcmp(options->profile, "pdf/a-2b") == 0 ? 2
+                                                                : 1;
     }
     if (document != NULL && sink != NULL &&
         (options == NULL || options->view < 0 ||
@@ -1792,6 +2112,7 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
     memset(&writer, 0, sizeof(writer));
     writer.arena = arena;
     writer.report = report;
+    writer.pdfa = pdfa;
     qw_buffer_init(&out);
     embedded_font = qw_pdfw_load_embedded_font();
     qw_pdfw_embedded_font = embedded_font;
@@ -1800,6 +2121,12 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
     qw_pdfw_cjk_subset = NULL;
     if (cjk_font != NULL) {
         qw_pdfw_collect_cjk_flow(flow, &cjk_glyphs);
+        {
+            uint16_t fallback = qw_pdf_font_gid(cjk_font, '?');
+            if (fallback != 0u) {
+                qw_pdfw_add_glyph(&cjk_glyphs, fallback, '?');
+            }
+        }
         if (cjk_glyphs.count > 0u &&
             qw_pdf_font_subset(cjk_font, cjk_glyphs.gids,
                                cjk_glyphs.codepoints, cjk_glyphs.count,
@@ -1810,6 +2137,12 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
     }
     if (embedded_font != NULL) {
         qw_pdfw_collect_flow(flow, &glyphs);
+        {
+            uint16_t fallback = qw_pdf_font_gid(embedded_font, '?');
+            if (fallback != 0u) {
+                qw_pdfw_add_glyph(&glyphs, fallback, '?');
+            }
+        }
         if (glyphs.count == 0u) {
             qw_pdf_font_free(embedded_font);
             embedded_font = NULL;
@@ -1885,7 +2218,8 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
     }
     memset(offsets, 0, (total_objects + 1u) * sizeof(size_t));
 
-    qw_pdfw_puts(&out, "%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
+    qw_pdfw_puts(&out, pdfa && pdfa_part == 1 ? "%PDF-1.4\n%\xE2\xE3\xCF\xD3\n"
+                                              : "%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
     /* 1: catalog */
     offsets[1] = out.size;
     offsets[1] = out.size;
@@ -2259,16 +2593,36 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
         const QwPdfWImage *image = &writer.images[i];
         size_t image_number = image_start + i;
         offsets[image_number] = out.size;
-        qw_pdfw_printf(&out,
-                       "%lu 0 obj\n<< /Type /XObject /Subtype /Image "
-                       "/Width %u /Height %u /BitsPerComponent 8 "
-                       "/ColorSpace /%s",
-                       (unsigned long)image_number, image->width,
-                       image->height,
-                       image->jpeg && image->components == 1 ? "DeviceGray"
-                                                             : "DeviceRGB");
-        if (image->jpeg) {
-            qw_pdfw_puts(&out, " /Filter /DCTDecode");
+        if (image->ccitt) {
+            qw_pdfw_printf(&out,
+                           "%lu 0 obj\n<< /Type /XObject /Subtype /Image "
+                           "/Width %u /Height %u /BitsPerComponent 1 "
+                           "/ColorSpace /DeviceGray /Filter /CCITTFaxDecode "
+                           "/DecodeParms << /K -1 /Columns %u /Rows %u "
+                           "/BlackIs1 true >>",
+                           (unsigned long)image_number, image->width,
+                           image->height, image->width, image->height);
+        } else if (image->jbig2) {
+            qw_pdfw_printf(&out,
+                           "%lu 0 obj\n<< /Type /XObject /Subtype /Image "
+                           "/Width %u /Height %u /BitsPerComponent 1 "
+                           "/ColorSpace /DeviceGray /Filter /JBIG2Decode "
+                           "/DecodeParms << /BlackIs1 true >>",
+                           (unsigned long)image_number, image->width,
+                           image->height);
+        } else {
+            qw_pdfw_printf(&out,
+                           "%lu 0 obj\n<< /Type /XObject /Subtype /Image "
+                           "/Width %u /Height %u /BitsPerComponent 8 "
+                           "/ColorSpace /%s",
+                           (unsigned long)image_number, image->width,
+                           image->height,
+                           image->jpeg && image->components == 1
+                               ? "DeviceGray"
+                               : "DeviceRGB");
+            if (image->jpeg) {
+                qw_pdfw_puts(&out, " /Filter /DCTDecode");
+            }
         }
         qw_pdfw_printf(&out, " /Length %lu >>\nstream\n",
                        (unsigned long)image->size);
@@ -2281,23 +2635,50 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
     if (pdfa) {
         QwBuffer xmp;
         qw_buffer_init(&xmp);
-        qw_pdfw_printf(
-            &xmp,
-            "<?xpacket begin=\"\\xEF\\xBB\\xBF\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>"
-            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">"
-            "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
-            "<rdf:Description rdf:about=\"\" "
-            "xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\">"
-            "<pdfaid:part>%d</pdfaid:part>"
-            "<pdfaid:conformance>B</pdfaid:conformance>"
-            "</rdf:Description>"
-            "<rdf:Description rdf:about=\"\" "
-            "xmlns:dc=\"http://purl.org/dc/elements/1.1/\">"
-            "<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">"
-            "Quirewise document</rdf:li></rdf:Alt></dc:title>"
-            "</rdf:Description></rdf:RDF></x:xmpmeta>"
-            "<?xpacket end=\"w\"?>",
-            pdfa_part);
+        qw_pdfw_puts(&xmp,
+                     "<?xpacket begin=\"\xEF\xBB\xBF\" "
+                     "id=\"W5M0MpCehiHzreSzNTczkc9d\"?>"
+                     "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">"
+                     "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-"
+                     "syntax-ns#\">"
+                     "<rdf:Description rdf:about=\"\" "
+                     "xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\">");
+        qw_pdfw_printf(&xmp, "<pdfaid:part>%d</pdfaid:part>", pdfa_part);
+        qw_pdfw_puts(&xmp, "<pdfaid:conformance>B</pdfaid:conformance>"
+                           "</rdf:Description>"
+                           "<rdf:Description rdf:about=\"\" "
+                           "xmlns:dc=\"http://purl.org/dc/elements/1.1/\">");
+        if (metadata != NULL && metadata->title != NULL &&
+            metadata->title[0] != '\0') {
+            qw_pdfw_puts(&xmp,
+                         "<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">");
+            qw_pdfw_xml_text(&xmp, metadata->title);
+            qw_pdfw_puts(&xmp, "</rdf:li></rdf:Alt></dc:title>");
+        }
+        if (metadata != NULL && metadata->author != NULL &&
+            metadata->author[0] != '\0') {
+            qw_pdfw_puts(&xmp,
+                         "<dc:creator><rdf:Seq><rdf:li>");
+            qw_pdfw_xml_text(&xmp, metadata->author);
+            qw_pdfw_puts(&xmp, "</rdf:li></rdf:Seq></dc:creator>");
+        }
+        if (metadata != NULL && metadata->subject != NULL &&
+            metadata->subject[0] != '\0') {
+            qw_pdfw_puts(&xmp,
+                         "<dc:description><rdf:Alt><rdf:li xml:lang="
+                         "\"x-default\">");
+            qw_pdfw_xml_text(&xmp, metadata->subject);
+            qw_pdfw_puts(&xmp, "</rdf:li></rdf:Alt></dc:description>");
+        }
+        qw_pdfw_puts(&xmp,
+                     "</rdf:Description>"
+                     "<rdf:Description rdf:about=\"\" "
+                     "xmlns:pdf=\"http://ns.adobe.com/pdf/1.3/\" "
+                     "xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\">"
+                     "<pdf:Producer>Quirewise</pdf:Producer>"
+                     "<xmp:CreatorTool>Quirewise</xmp:CreatorTool>"
+                     "</rdf:Description></rdf:RDF></x:xmpmeta>"
+                     "<?xpacket end=\"w\"?>");
         offsets[metadata_object] = out.size;
         qw_pdfw_printf(&out,
                        "%lu 0 obj\n<< /Type /Metadata /Subtype /XML "
@@ -2340,7 +2721,7 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
             number += j;
             offsets[number] = out.size;
             qw_pdfw_printf(&out,
-                           "%lu 0 obj\n<< /Type /Annot /Subtype /Link "
+                           "%lu 0 obj\n<< /Type /Annot /Subtype /Link /F 4 "
                            "/Rect [%.2f %.2f %.2f %.2f] /Border [0 0 0] "
                            "/A << /S /URI /URI ",
                            (unsigned long)number, link->x0,

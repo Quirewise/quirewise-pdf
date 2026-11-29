@@ -1,4 +1,4 @@
-﻿cmake_minimum_required(VERSION 3.21)
+cmake_minimum_required(VERSION 3.21)
 project(QuirewisePdf VERSION 0.5.0 LANGUAGES C)
 
 option(QUIREWISE_BUILD_SHARED "Build Quirewise libraries as shared libraries" OFF)
@@ -67,6 +67,7 @@ add_library(quirewise_pdf ${QW_LIBRARY_TYPE}
     src/pdf_crypt.c
     src/pdf_provider.c
     src/pdf_write.c
+    src/pdf_compose.c
     src/font/pdf_font.c
     src/font/pdf_cff.c)
 add_library(Quirewise::Pdf ALIAS quirewise_pdf)
@@ -162,6 +163,35 @@ if(BUILD_TESTING)
     target_compile_features(quirewise_pdf_encoding_test PRIVATE c_std_11)
     target_link_libraries(quirewise_pdf_encoding_test PRIVATE Quirewise::Pdf)
     add_test(NAME quirewise_pdf_encoding COMMAND quirewise_pdf_encoding_test)
+
+    add_executable(quirewise_pdf_compose_test tests/pdf_compose_test.c)
+    target_compile_features(quirewise_pdf_compose_test PRIVATE c_std_11)
+    target_include_directories(quirewise_pdf_compose_test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(quirewise_pdf_compose_test PRIVATE Quirewise::Pdf)
+    target_compile_definitions(quirewise_pdf_compose_test PRIVATE
+        QW_PDF_COMPOSE_MINIMAL="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/minimal.pdf"
+        QW_PDF_COMPOSE_XREFSTREAM="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/xrefstream.pdf"
+        QW_PDF_COMPOSE_COMPRESSED="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/compressed.pdf"
+        QW_PDF_COMPOSE_ENCRYPTED="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/encrypted-rc4.pdf")
+    add_test(NAME quirewise_pdf_compose COMMAND quirewise_pdf_compose_test)
+
+    add_executable(quirewise_pdf_ccitt_test tests/pdf_ccitt_test.c)
+    target_compile_features(quirewise_pdf_ccitt_test PRIVATE c_std_11)
+    target_include_directories(quirewise_pdf_ccitt_test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(quirewise_pdf_ccitt_test PRIVATE Quirewise::Pdf Quirewise::Base)
+    add_test(NAME quirewise_pdf_ccitt COMMAND quirewise_pdf_ccitt_test)
+    add_executable(quirewise_pdf_jbig2_test tests/pdf_jbig2_test.c)
+    target_compile_features(quirewise_pdf_jbig2_test PRIVATE c_std_11)
+    target_include_directories(quirewise_pdf_jbig2_test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(quirewise_pdf_jbig2_test PRIVATE Quirewise::Pdf Quirewise::Base)
+    target_compile_definitions(quirewise_pdf_jbig2_test PRIVATE
+        QW_PDF_JBIG2_SYMBOL="${CMAKE_CURRENT_SOURCE_DIR}/../quirewise-base/tests/data/jbig2/symbol-dict.jb2"
+        QW_PDF_JBIG2_SYMBOL_PBM="${CMAKE_CURRENT_SOURCE_DIR}/../quirewise-base/tests/data/jbig2/symbol-dict.pbm"
+        QW_PDF_JBIG2_BENCH="${CMAKE_CURRENT_SOURCE_DIR}/../quirewise-base/tests/data/jbig2/bench-baseline.jb2")
+    add_test(NAME quirewise_pdf_jbig2 COMMAND quirewise_pdf_jbig2_test)
 endif()
 
 if(QUIREWISE_BUILD_SHARED AND WIN32)

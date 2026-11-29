@@ -2,6 +2,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "quirewise/base/ccitt.h"
+#include "quirewise/base/jbig2.h"
+#include "quirewise/base/png.h"
 #include "quirewise/core/flate.h"
 #include "pdf_encoding.h"
 #include "pdf_internal.h"
@@ -753,8 +756,271 @@ static void qw_pdf_show_string(QwPdfExtractor *extractor, const uint8_t *data,
     qw_buffer_free(&utf8);
 }
 
-static void qw_pdf_show_image(QwPdfExtractor *extractor, const char *name) {
-    QwPdfObj *xobjects = qw_pdf_dict_get(extractor->document,
+/*
+ * Decodes a JBIG2Decode image XObject into a grayscale PNG payload. 1 bits are
+ * drawn black: this matches Ghostscript, MuPDF and PDF.js, which all treat the
+ * decoded JBIG2 page bitmap as already having the final polarity and do not
+ * invert it for /BlackIs1 false (the parameter is ignored in practice).
+ */
+static void qw_pdf_decode_jbig2(QwPdfExtractor *extractor, QwPdfObj *image,
+                                QwPdfTextRun *run) {
+    QwPdfDocument *document = extractor->document;
+    QwPdfObj *params = qw_pdf_stream_dict_get(document, image, "DecodeParms");
+    const uint8_t *globals_data = NULL;
+    size_t globals_size = 0u;
+    size_t width = run->image_width;
+    size_t height = run->image_height;
+    size_t stride;
+    size_t bits_size;
+    const uint8_t *raw = NULL;
+    size_t raw_size = 0u;
+    uint8_t *bits;
+    uint8_t *pixels;
+    size_t png_bound;
+    size_t png_size = 0u;
+    uint8_t *png;
+
+    if (width == 0u || height == 0u || width > 262144u || height > 262144u) {
+        return;
+    }
+    if (height > SIZE_MAX / qwbase_ccitt_row_bytes((uint32_t)width)) {
+        return;
+    }
+    stride = qwbase_ccitt_row_bytes((uint32_t)width);
+    bits_size = stride * height;
+    if (extractor->arena == NULL || bits_size > document->limits.max_memory ||
+        width > SIZE_MAX / height) {
+        return;
+    }
+    raw = qw_pdf_stream_raw(document, image, &raw_size);
+    if (raw == NULL || raw_size == 0u) {
+        return;
+    }
+    if (params != NULL && params->kind == QW_PDF_DICT) {
+        QwPdfObj *globals = qw_pdf_dict_get(document, params, "JBIG2Globals");
+        if (globals != NULL) {
+            QwBuffer decoded;
+            uint8_t *copy;
+            qw_buffer_init(&decoded);
+            if (qw_pdf_stream_decode(document, globals, &decoded, NULL) !=
+                    QW_STATUS_OK ||
+                decoded.size > document->limits.max_memory) {
+                qw_buffer_free(&decoded);
+                if (extractor->report != NULL) {
+                    qw_report_add_warning(
+                        extractor->report, "pdf/image_jbig2_globals",
+                        "the JBIG2 global segment stream could not be decoded",
+                        run->image_name);
+                }
+                return;
+            }
+            copy = (uint8_t *)qw_arena_alloc(extractor->arena, decoded.size, 1);
+            if (copy == NULL) {
+                qw_buffer_free(&decoded);
+                return;
+            }
+            {
+                size_t copy_size = decoded.size;
+                memcpy(copy, decoded.data, copy_size);
+                qw_buffer_free(&decoded);
+                globals_data = copy;
+                globals_size = copy_size;
+            }
+        }
+    }
+    bits = (uint8_t *)qw_arena_zalloc(extractor->arena, bits_size, 1);
+    pixels = (uint8_t *)qw_arena_alloc(extractor->arena, width * height, 1);
+    if (bits == NULL || pixels == NULL) {
+        return;
+    }
+    {
+        const uint8_t *input = raw;
+        size_t input_size = raw_size;
+        uint8_t *combined = NULL;
+        if (globals_data != NULL && globals_size != 0u) {
+            if (raw_size > document->limits.max_memory ||
+                globals_size > document->limits.max_memory - raw_size) {
+                return;
+            }
+            combined = (uint8_t *)qw_arena_alloc(
+                extractor->arena, globals_size + raw_size, 1);
+            if (combined == NULL) {
+                return;
+            }
+            memcpy(combined, globals_data, globals_size);
+            memcpy(combined + globals_size, raw, raw_size);
+            input = combined;
+            input_size = globals_size + raw_size;
+        }
+        if (!qwbase_jbig2_decode(input, input_size, (uint32_t)width,
+                                 (uint32_t)height, bits, bits_size, NULL,
+                                 NULL)) {
+            if (extractor->report != NULL) {
+                qw_report_add_warning(
+                    extractor->report, "pdf/image_jbig2_unsupported",
+                    "the JBIG2 image uses unsupported segments or is damaged",
+                    run->image_name);
+            }
+            return;
+        }
+    }
+    {
+        size_t row;
+        for (row = 0; row < height; row++) {
+            const uint8_t *row_bits = bits + row * stride;
+            size_t column;
+            for (column = 0; column < width; column++) {
+                int black =
+                    (int)((row_bits[column >> 3] >> (7u - (column & 7u))) & 1u);
+                pixels[row * width + column] = black != 0 ? 0u : 255u;
+            }
+        }
+    }
+    png_bound = qwbase_png_gray8_bound((uint32_t)width, (uint32_t)height);
+    if (png_bound == 0u || png_bound > document->limits.max_memory) {
+        return;
+    }
+    png = (uint8_t *)qw_arena_alloc(extractor->arena, png_bound, 1);
+    if (png == NULL) {
+        return;
+    }
+    if (!qwbase_png_encode_gray8(pixels, (uint32_t)width, (uint32_t)height,
+                                 png, png_bound, &png_size)) {
+        return;
+    }
+    run->image_data = png;
+    run->image_size = png_size;
+    run->image_media_type = "image/png";
+}
+
+/*
+ * Decodes a CCITTFaxDecode image XObject into a grayscale PNG payload for the
+ * IR. Group 4 (K < 0) and one-dimensional Group 3 (K == 0) are supported; the
+ * two-dimensional Group 3 variant (K > 0) is reported as unsupported.
+ */
+static void qw_pdf_decode_ccitt(QwPdfExtractor *extractor, QwPdfObj *image,
+                                QwPdfTextRun *run) {
+    QwPdfDocument *document = extractor->document;
+    QwPdfObj *params = qw_pdf_stream_dict_get(document, image, "DecodeParms");
+    long long k = 0;
+    long long columns;
+    long long rows;
+    int black_is_1 = 0;
+    size_t width;
+    size_t height;
+    size_t stride;
+    size_t bits_size;
+    const uint8_t *raw = NULL;
+    size_t raw_size = 0u;
+    uint8_t *bits;
+    uint8_t *pixels;
+    size_t png_bound;
+    size_t png_size = 0u;
+    uint8_t *png;
+
+    if (params != NULL && params->kind == QW_PDF_DICT) {
+        QwPdfObj *black_flag =
+            qw_pdf_dict_get(document, params, "BlackIs1");
+        k = qw_pdf_obj_int(document, qw_pdf_dict_get(document, params, "K"), 0);
+        black_is_1 = black_flag != NULL && black_flag->kind == QW_PDF_BOOL &&
+                     black_flag->value.boolean;
+        columns = qw_pdf_obj_int(
+            document, qw_pdf_dict_get(document, params, "Columns"),
+            (long long)run->image_width);
+        rows = qw_pdf_obj_int(
+            document, qw_pdf_dict_get(document, params, "Rows"),
+            (long long)run->image_height);
+    } else {
+        columns = (long long)run->image_width;
+        rows = (long long)run->image_height;
+    }
+    if (k > 0) {
+        if (extractor->report != NULL) {
+            qw_report_add_warning(
+                extractor->report, "pdf/image_ccitt_unsupported",
+                "two-dimensional Group 3 image data is not decoded",
+                run->image_name);
+        }
+        return;
+    }
+    if (columns <= 0 || rows <= 0 || columns > 262144 || rows > 262144) {
+        return;
+    }
+    width = (size_t)columns;
+    height = (size_t)rows;
+    if (height > SIZE_MAX / qwbase_ccitt_row_bytes((uint32_t)width)) {
+        return;
+    }
+    stride = qwbase_ccitt_row_bytes((uint32_t)width);
+    bits_size = stride * height;
+    if (extractor->arena == NULL ||
+        bits_size > document->limits.max_memory ||
+        width > SIZE_MAX / height) {
+        return;
+    }
+    raw = qw_pdf_stream_raw(document, image, &raw_size);
+    if (raw == NULL || raw_size == 0u) {
+        return;
+    }
+    bits = (uint8_t *)qw_arena_zalloc(extractor->arena, bits_size, 1);
+    pixels = (uint8_t *)qw_arena_alloc(extractor->arena, width * height, 1);
+    if (bits == NULL || pixels == NULL) {
+        return;
+    }
+    if (k < 0) {
+        if (!qwbase_ccitt_g4_decode(raw, raw_size, (uint32_t)width,
+                                    (uint32_t)height, bits, bits_size)) {
+            if (extractor->report != NULL) {
+                qw_report_add_warning(
+                    extractor->report, "pdf/image_ccitt_damaged",
+                    "the Group 4 image data could not be decoded",
+                    run->image_name);
+            }
+            return;
+        }
+    } else if (!qwbase_ccitt_g3_1d_decode(raw, raw_size, (uint32_t)width,
+                                          (uint32_t)height, bits,
+                                          bits_size)) {
+        if (extractor->report != NULL) {
+            qw_report_add_warning(
+                extractor->report, "pdf/image_ccitt_damaged",
+                "the Group 3 image data could not be decoded", run->image_name);
+        }
+        return;
+    }
+    {
+        size_t row;
+        for (row = 0; row < height; row++) {
+            const uint8_t *row_bits = bits + row * stride;
+            size_t column;
+            for (column = 0; column < width; column++) {
+                int black =
+                    (int)((row_bits[column >> 3] >> (7u - (column & 7u))) & 1u);
+                if (!black_is_1) {
+                    black = black == 0 ? 1 : 0;
+                }
+                pixels[row * width + column] = black != 0 ? 0u : 255u;
+            }
+        }
+    }
+    png_bound = qwbase_png_gray8_bound((uint32_t)width, (uint32_t)height);
+    if (png_bound == 0u || png_bound > document->limits.max_memory) {
+        return;
+    }
+    png = (uint8_t *)qw_arena_alloc(extractor->arena, png_bound, 1);
+    if (png == NULL) {
+        return;
+    }
+    if (!qwbase_png_encode_gray8(pixels, (uint32_t)width, (uint32_t)height,
+                                 png, png_bound, &png_size)) {
+        return;
+    }
+    run->image_data = png;
+    run->image_size = png_size;
+    run->image_media_type = "image/png";
+}
+
+static void qw_pdf_show_image(QwPdfExtractor *extractor, const char *name) {    QwPdfObj *xobjects = qw_pdf_dict_get(extractor->document,
                                          extractor->resources, "XObject");
     QwPdfObj *image;
     QwPdfObj *subtype;
@@ -800,8 +1066,14 @@ static void qw_pdf_show_image(QwPdfExtractor *extractor, const char *name) {
         } else if (filter_name != NULL &&
                    (strcmp(filter_name, "JPXDecode") == 0)) {
             run.image_media_type = "image/jp2";
+        } else if (filter_name != NULL &&
+                   (strcmp(filter_name, "CCITTFaxDecode") == 0)) {
+            qw_pdf_decode_ccitt(extractor, image, &run);
+        } else if (filter_name != NULL &&
+                   (strcmp(filter_name, "JBIG2Decode") == 0)) {
+            qw_pdf_decode_jbig2(extractor, image, &run);
         }
-        if (run.image_media_type != NULL) {
+        if (run.image_media_type != NULL && run.image_data == NULL) {
             size_t image_size = 0u;
             const uint8_t *image_data =
                 qw_pdf_stream_raw(extractor->document, image, &image_size);
