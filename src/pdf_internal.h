@@ -147,6 +147,11 @@ struct QwPdfPage {
     double media_y0;
     double media_x1;
     double media_y1;
+    int has_crop;
+    double crop_x0;
+    double crop_y0;
+    double crop_x1;
+    double crop_y1;
     int rotate;
     QwBuffer content; /* decoded concatenation of the page content streams */
 };
@@ -164,6 +169,8 @@ typedef struct QwPdfTextRun {
     const uint8_t *image_data;
     size_t image_size;
     const char *image_media_type;
+    int flip_x; /* the image CTM mirrors the unit square horizontally */
+    int flip_y; /* the image CTM mirrors the unit square vertically */
 } QwPdfTextRun;
 
 typedef struct QwPdfPageText {
@@ -198,6 +205,11 @@ const QwPdfPage *qw_pdf_page(const QwPdfDocument *document, size_t index);
 
 /* Follows indirect references; returns NULL for null/missing objects. */
 QwPdfObj *qw_pdf_resolve(QwPdfDocument *document, QwPdfObj *object);
+
+/* PostScript calculator function (FunctionType 4) evaluation. */
+int qw_pdf_ps_evaluate(QwPdfDocument *document, QwPdfObj *function,
+                       const double *inputs, size_t input_count,
+                       double *outputs, size_t output_count);
 QwPdfObj *qw_pdf_dict_get(QwPdfDocument *document, QwPdfObj *dict,
                           const char *key);
 QwPdfObj *qw_pdf_array_get(QwPdfDocument *document, QwPdfObj *array,
@@ -211,9 +223,23 @@ const char *qw_pdf_obj_name(QwPdfDocument *document, QwPdfObj *object);
 /* Decodes a PDF string/name to arena UTF-8 (PDFDocEncoding or UTF-16BE BOM). */
 const char *qw_pdf_string_text(QwPdfDocument *document, QwPdfObj *object);
 
-/* Applies the stream filter chain (Flate, ASCIIHex, ASCII85). */
+/* Applies the full stream filter chain (Flate, LZW, RunLength, ASCIIHex,
+ * ASCII85) with per-stage DecodeParms. */
 int qw_pdf_stream_decode(QwPdfDocument *document, QwPdfObj *stream,
                          QwBuffer *out, QwError *error);
+
+/* Applies only the first filter_limit filters, leaving an image codec (DCT,
+ * JPX) payload encoded. */
+int qw_pdf_stream_decode_partial(QwPdfDocument *document, QwPdfObj *stream,
+                                 size_t filter_limit, QwBuffer *out,
+                                 QwError *error);
+int qw_pdf_stream_decode_buffer(QwPdfDocument *document, QwPdfObj *stream,
+                                const uint8_t *raw, size_t raw_size,
+                                QwBuffer *out, QwError *error);
+int qw_pdf_stream_decode_partial_buffer(QwPdfDocument *document,
+                                        QwPdfObj *stream, const uint8_t *raw,
+                                        size_t raw_size, size_t filter_limit,
+                                        QwBuffer *out, QwError *error);
 
 /* Raw (filter not applied) stream bytes, arena owned. */
 const uint8_t *qw_pdf_stream_raw(QwPdfDocument *document, QwPdfObj *stream,

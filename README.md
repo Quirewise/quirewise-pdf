@@ -23,10 +23,38 @@ Part of the v0.4 contract:
 | Area | Support |
 |---|---|
 | Cross-reference | classic tables with `/Prev` chains, cross-reference streams (`/Type /XRef`), object streams (`/ObjStm`); lazy object parsing (objects are parsed on demand) |
-| Stream filters | `FlateDecode`, `ASCIIHexDecode`, `ASCII85Decode`, PNG/TIFF predictors for 8-bit data |
+| Stream filters | `FlateDecode`, `LZWDecode` (with `/EarlyChange`), `RunLengthDecode`, `ASCIIHexDecode`, `ASCII85Decode`, filter chains (`/Filter [...]` with aligned `/DecodeParms`), PNG/TIFF predictors for 8-bit data |
 | Text | `BT/ET`, `Tf`, `Td/TD/Tm/T*`, `TL`, `Tc/Tw/Tz/Ts`, `Tj/TJ/'/"`; simple-font encodings (WinAnsi, MacRoman, Standard, `/Differences`) with `/ToUnicode` CMaps; Type0 fonts with `/ToUnicode` |
-| Images | image XObjects (name, pixel size, box); `DCTDecode`/`JPXDecode` payloads are kept as `image/jpeg` / `image/jp2` bytes; `CCITTFaxDecode` (Group 4 and one-dimensional Group 3) and `JBIG2Decode` (generic MQ/MMR, plus arithmetic symbol dictionaries and text regions) are decoded and carried as 8-bit grayscale `image/png` payloads; Flate-compressed raw pixels stay placeholder blocks |
-| Boxes | `MediaBox`, inherited `/Resources`, `/Rotate` |
+| Images | image XObjects (page /Rotate is carried into the Fixed view; mirrored image CTMs are flipped while the image payload is emitted) and inline images (BI/ID/EI) including inline /D decode arrays, /DP dictionaries, filter arrays, inline /Indexed colour spaces, /Mask colour keys and stencils painted with the current fill colour (name, pixel size, box); `DCTDecode` payloads are kept as `image/jpeg` bytes unless the image carries an `/SMask` or a mirrored CTM, in which case the built-in baseline JPEG decoder composites/flips them and emits PNG (a `/Decode` array is applied through the same
+decoder); `JPXDecode` payloads are kept as `image/jp2` bytes, and are decoded
+through the base JPEG 2000 decoder when the image carries a `/Decode` array, a
+soft mask or a mirrored CTM (the result is emitted as PNG) (single filter or filter chain with wrappers); `CCITTFaxDecode` (Group 4 and one-dimensional/two-dimensional Group 3, with dict or array `DecodeParms`, decoded bits treated as ink like ImageMagick and MuPDF) and `JBIG2Decode` (generic MQ/MMR, plus arithmetic symbol dictionaries and text regions) are decoded and carried as 8-bit grayscale `image/png` payloads; raw and losslessly compressed samples (1/2/4/8/16 bits, with ASCIIHex, ASCII85, RunLength, LZW and Flate/PNG-predictor image filters) in DeviceGray, DeviceRGB, DeviceCMYK and `/Indexed` palettes, including `/Decode` inversion, `/Indexed` palettes with string or stream lookup tables, `/Indexed` palettes with Lab base spaces (their colour-key masks are
+           evaluated in the palette's base colour space), are wrapped in `image/png` payloads; calibrated `/Lab`, `/CalRGB` and `/CalGray` spaces are converted through Bradford adaptation to sRGB, `/Separation` and `/DeviceN` spot colours are evaluated through their type 2, type 0 or type 4 tint transforms, `/SMask` alpha (1/2/4/8-bit raw samples or a DCTDecode JPEG mask, including its own `/Decode`) is composited over white, `/Mask` colour-key ranges are keyed out, `/ImageMask` stencils are rendered as black-on-white masks, and
+           type 2 (axial) / type 3 (radial) `/Shading` dictionaries painted with
+           the `sh` operator are rasterised into a full-page image block
+           (approximation: the current clip path is not applied and the sampling
+           grid can differ from other rasterisers by up to about 10 levels);
+           solid-colour path fills (`m`/`l`/`re`/`h` followed by `f`, `F` or
+           `f*`) are rasterised into image blocks with 4x supersampling; `/W`
+           and `/W*` clips restrict fills, strokes and shadings to the clip
+           path's bounding box (PNG images are cropped to the clip rectangle), and a
+           fill paints its bounding box background white, so later content
+           inside that box is covered; stroked paths
+           (`S`, `s`, `B`, `B*`, `b`, `b*`) are approximated by thick segment
+           quads with square joint patches, unioned rather than wound so that
+           joins never cancel, honouring the `d` dash pattern and phase;
+           Type3 text is rendered by extracting each glyph's CharProc stream
+           and painting it through the same path machinery; text in an
+           embedded TrueType font is rendered from its glyf outlines
+           (quadratic curves flattened into 8 line segments per step); CFF
+           text is rendered through a Type2 charstring interpreter, but its
+           glyph placement is still experimental (the rendered block can be
+           offset from the reference rasteriser); non-embedded fonts are not
+           rasterised;
+           cubic Bezier segments (`c`/`v`/`y`) are flattened into 16 straight
+           pieces (differences from MuPDF stay within the antialiasing and
+           flattening tolerance); `JPXDecode` copies match MuPDF's rendering (ImageMagick's PDF renderer differs from its own JP2 reader on 16-bit JPX data) |
+| Boxes | `MediaBox`, `CropBox` (content clipped to it), inherited `/Resources`, `/Rotate` |
 | Metadata | `/Info` title, author, subject, keywords, creator, producer, created/modified (PDFDocEncoding, UTF-16BE, UTF-8) |
 | Encryption | Standard Security Handler: RC4 40–128 (R2/R3), AES-128 (R4), AES-256 (R5/R6, ISO 32000-2 algorithm 2.B); user and owner password paths; missing/wrong password → `SECURITY` (`pdf/password`) |
 | Page range | `--pages A-B` selects pages before building the IR |
@@ -56,8 +84,15 @@ Part of the v0.4 contract:
   Verified with veraPDF 1.30.4: 1b/2b/3b pass on DOCX, HTML (CJK and links),
   PPTX, EPUB and CCITT-scanned input; see
   [`docs/reports/V0.8_PDF_SCOPE.md`](../../docs/reports/V0.8_PDF_SCOPE.md).
-- **Images**: JPEG is embedded as `/DCTDecode` (DeviceGray/DeviceRGB); PNG is
-  decoded with core DEFLATE (gray/RGB/palette/RGBA, alpha composited on white).
+- **Images**: JPEG is embedded as `/DCTDecode` (DeviceGray/DeviceRGB, and
+  four-component CMYK as `/DeviceCMYK` with the Adobe `/Decode` inversion); PNG is
+  decoded with core DEFLATE (gray/RGB/palette/RGBA at 8 or 16 bits, alpha
+  composited on white). 16-bit gray/RGB PNGs are embedded losslessly as
+  16-bit samples (`/BitsPerComponent 16`); 16-bit RGBA is composited over
+  white; 1/2/4-bit gray and palette PNGs are expanded to 8-bit samples;
+  gray+alpha PNGs are composited (16-bit inputs stay 16-bit and lossless);
+  Adam7 interlaced PNGs are de-interlaced before embedding (including
+  1/2/4-bit packed samples).
   A bilevel PNG (every sample 0 or 255) is encoded both as ITU-T T.6
   `/CCITTFaxDecode` and as a JBIG2 generic-region stream, and the smaller one
   is written (`/BlackIs1 true` for both); that turns a scan from 24 bits/pixel

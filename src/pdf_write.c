@@ -77,7 +77,9 @@ typedef struct QwPdfWImage {
     int jpeg;       /* 1 = DCTDecode, 0 = raw RGB */
     int ccitt;      /* 1 = CCITTFaxDecode (1-bit image) */
     int jbig2;      /* 1 = JBIG2Decode (1-bit image) */
-    int components; /* JPEG components: 1 gray, 3 RGB */
+    int components; /* JPEG components: 1 gray, 3 RGB, 4 CMYK */
+    int cmyk;       /* JPEG with four components (DeviceCMYK) */
+    int bits;       /* 8 (default) or 16 (lossless PNG samples) */
 } QwPdfWImage;
 
 typedef struct QwPdfWriter {
@@ -861,27 +863,26 @@ static unsigned qw_pdfw_be16(const uint8_t *p) {
 }
 
 static int qw_pdfw_png_unfilter(const uint8_t *raw, size_t raw_size,
-                                unsigned width, unsigned height,
-                                int channels, uint8_t *out) {
-    size_t stride = (size_t)width * (size_t)channels;
+                                size_t stride, size_t height, int bpp,
+                                uint8_t *out) {
     size_t row_size = stride + 1u;
-    unsigned y;
+    size_t y;
     if (raw_size < row_size * height) {
         return 0;
     }
     for (y = 0; y < height; y++) {
-        const uint8_t *source = raw + (size_t)y * row_size;
-        uint8_t *target = out + (size_t)y * stride;
+        const uint8_t *source = raw + y * row_size;
+        uint8_t *target = out + y * stride;
         uint8_t filter = source[0];
         size_t x;
         for (x = 0; x < stride; x++) {
-            unsigned left = x >= (size_t)channels
-                                ? target[x - (size_t)channels]
+            unsigned left = x >= (size_t)bpp
+                                ? target[x - (size_t)bpp]
                                 : 0u;
-            unsigned up = y > 0 ? out[(size_t)(y - 1) * stride + x] : 0u;
+            unsigned up = y > 0 ? out[(y - 1u) * stride + x] : 0u;
             unsigned up_left =
-                (y > 0 && x >= (size_t)channels)
-                    ? out[(size_t)(y - 1) * stride + x - (size_t)channels]
+                (y > 0 && x >= (size_t)bpp)
+                    ? out[(y - 1u) * stride + x - (size_t)bpp]
                     : 0u;
             unsigned value = source[1u + x];
             switch (filter) {
@@ -1027,6 +1028,7 @@ static int qw_pdfw_png_decode(QwArena *arena, const QwImage *image,
     QwBuffer inflated;
     QwError error;
     uint8_t *unfiltered;
+    size_t unfiltered_stride = 0u;
     uint8_t *rgb;
     int channels;
     int status;
@@ -1065,8 +1067,14 @@ static int qw_pdfw_png_decode(QwArena *arena, const QwImage *image,
         }
         position = payload + length + 4u;
     }
-    if (width == 0u || height == 0u || bit_depth != 8 || interlace != 0 ||
-        idat.size == 0u) {
+    if (width == 0u || height == 0u ||
+        (interlace != 0 && interlace != 1) ||
+        idat.size == 0u ||
+        (bit_depth != 1 && bit_depth != 2 && bit_depth != 4 &&
+         bit_depth != 8 && bit_depth != 16) ||
+        (bit_depth == 16 && color_type != 0 && color_type != 2 &&
+         color_type != 4 && color_type != 6) ||
+        (bit_depth < 8 && color_type != 0 && color_type != 3)) {
         qw_buffer_free(&idat);
         return 0;
     }
@@ -1076,6 +1084,8 @@ static int qw_pdfw_png_decode(QwArena *arena, const QwImage *image,
         channels = 3;
     } else if (color_type == 3) {
         channels = 1;
+    } else if (color_type == 4) {
+        channels = 2;
     } else if (color_type == 6) {
         channels = 4;
     } else {
@@ -1085,21 +1095,252 @@ static int qw_pdfw_png_decode(QwArena *arena, const QwImage *image,
     qw_buffer_init(&inflated);
     qw_error_clear(&error);
     pixels = (size_t)width * (size_t)height;
-    status = qw_inflate(idat.data, idat.size,
-                        pixels * (size_t)channels + (size_t)height,
-                        &inflated, &error);
+    {
+        size_t bytes_per_sample = bit_depth == 16 ? 2u : 1u;
+        size_t expected = 0u;
+        if (interlace == 1) {
+            static const unsigned start_x[7] = {0u, 4u, 0u, 2u, 0u, 1u, 0u};
+            static const unsigned start_y[7] = {0u, 0u, 4u, 0u, 2u, 0u, 1u};
+            static const unsigned step_x[7] = {8u, 8u, 4u, 4u, 2u, 2u, 1u};
+            static const unsigned step_y[7] = {8u, 8u, 8u, 4u, 4u, 2u, 2u};
+            size_t pass;
+            for (pass = 0u; pass < 7u; pass++) {
+                size_t pass_width = width > start_x[pass]
+                                        ? (width - start_x[pass] +
+                                           step_x[pass] - 1u) /
+                                              step_x[pass]
+                                        : 0u;
+                size_t pass_height = height > start_y[pass]
+                                         ? (height - start_y[pass] +
+                                            step_y[pass] - 1u) /
+                                               step_y[pass]
+                                         : 0u;
+                if (pass_width == 0u || pass_height == 0u) {
+                    continue;
+                }
+                {
+                    size_t pass_row = bit_depth < 8
+                                          ? (pass_width * (size_t)channels *
+                                                 (size_t)bit_depth +
+                                             7u) /
+                                                8u
+                                          : pass_width * (size_t)channels *
+                                                bytes_per_sample;
+                    expected += (pass_row + 1u) * pass_height;
+                }
+            }
+        } else if (bit_depth < 8) {
+            expected = (((size_t)width * (size_t)channels *
+                             (size_t)bit_depth + 7u) /
+                        8u) *
+                           (size_t)height +
+                       (size_t)height;
+        } else {
+            expected = (size_t)width * (size_t)channels * bytes_per_sample *
+                           (size_t)height +
+                       (size_t)height;
+        }
+        status = qw_inflate(idat.data, idat.size, expected, &inflated, &error);
+    }
     qw_buffer_free(&idat);
     if (status != QW_STATUS_OK) {
         qw_buffer_free(&inflated);
         return 0;
     }
-    unfiltered = (uint8_t *)qw_arena_alloc(
-        arena, pixels * (size_t)channels, 1);
-    if (unfiltered == NULL ||
-        !qw_pdfw_png_unfilter(inflated.data, inflated.size, width, height,
-                              channels, unfiltered)) {
+    {
+        size_t row_bytes;
+        if (bit_depth < 8) {
+            row_bytes = ((size_t)width * (size_t)channels *
+                             (size_t)bit_depth + 7u) /
+                        8u;
+        } else {
+            size_t bytes_per_sample = bit_depth == 16 ? 2u : 1u;
+            row_bytes = (size_t)width * (size_t)channels * bytes_per_sample;
+        }
+        unfiltered = (uint8_t *)qw_arena_alloc(
+            arena, row_bytes * (size_t)height, 1);
+        unfiltered_stride = row_bytes;
+        if (unfiltered != NULL) {
+            memset(unfiltered, 0, row_bytes * (size_t)height);
+        }
+    }
+    if (interlace == 1) {
+        static const unsigned start_x[7] = {0u, 4u, 0u, 2u, 0u, 1u, 0u};
+        static const unsigned start_y[7] = {0u, 0u, 4u, 0u, 2u, 0u, 1u};
+        static const unsigned step_x[7] = {8u, 8u, 4u, 4u, 2u, 2u, 1u};
+        static const unsigned step_y[7] = {8u, 8u, 8u, 4u, 4u, 2u, 2u};
+        size_t bytes_per_sample = bit_depth == 16 ? 2u : 1u;
+        size_t pass_position = 0u;
+        size_t pass;
+        for (pass = 0u; unfiltered != NULL && pass < 7u; pass++) {
+            size_t pass_width = width > start_x[pass]
+                                    ? (width - start_x[pass] +
+                                       step_x[pass] - 1u) /
+                                          step_x[pass]
+                                    : 0u;
+            size_t pass_height = height > start_y[pass]
+                                     ? (height - start_y[pass] +
+                                        step_y[pass] - 1u) /
+                                           step_y[pass]
+                                     : 0u;
+            size_t pass_row_bytes;
+            size_t pass_size;
+            uint8_t *pass_data;
+            size_t py;
+            if (pass_width == 0u || pass_height == 0u) {
+                continue;
+            }
+            pass_row_bytes =
+                bit_depth < 8
+                    ? (pass_width * (size_t)channels * (size_t)bit_depth +
+                       7u) /
+                          8u
+                    : pass_width * (size_t)channels * bytes_per_sample;
+            pass_size = (pass_row_bytes + 1u) * pass_height;
+            if (pass_position + pass_size > inflated.size) {
+                unfiltered = NULL;
+                break;
+            }
+            pass_data = (uint8_t *)qw_arena_alloc(arena,
+                                                  pass_row_bytes * pass_height,
+                                                  1);
+            if (pass_data == NULL ||
+                !qw_pdfw_png_unfilter(inflated.data + pass_position,
+                                      pass_size,
+                                      pass_row_bytes, pass_height,
+                                      (int)channels * (int)bytes_per_sample,
+                                      pass_data)) {
+                unfiltered = NULL;
+                break;
+            }
+            for (py = 0u; py < pass_height; py++) {
+                size_t px;
+                for (px = 0u; px < pass_width; px++) {
+                    size_t dx = (size_t)start_x[pass] + px * step_x[pass];
+                    size_t dy = (size_t)start_y[pass] + py * step_y[pass];
+                    if (bit_depth < 8) {
+                        unsigned mask = (1u << bit_depth) - 1u;
+                        size_t source_bit = px * (size_t)bit_depth;
+                        size_t target_bit = dx * (size_t)bit_depth;
+                        unsigned value =
+                            (unsigned)(pass_data[py * pass_row_bytes +
+                                                 source_bit / 8u] >>
+                                       (8u - (unsigned)bit_depth -
+                                        (unsigned)(source_bit % 8u))) &
+                            mask;
+                        size_t target_byte =
+                            dy * unfiltered_stride + target_bit / 8u;
+                        unsigned shift = 8u - (unsigned)bit_depth -
+                                         (unsigned)(target_bit % 8u);
+                        unfiltered[target_byte] = (uint8_t)(
+                            (unfiltered[target_byte] & ~(mask << shift)) |
+                            (value << shift));
+                    } else {
+                        memcpy(unfiltered + dy * unfiltered_stride +
+                                   dx * (size_t)channels * bytes_per_sample,
+                               pass_data + py * pass_row_bytes +
+                                   px * (size_t)channels * bytes_per_sample,
+                               (size_t)channels * bytes_per_sample);
+                    }
+                }
+            }
+            pass_position += pass_size;
+        }
+    } else if (unfiltered == NULL ||
+               !qw_pdfw_png_unfilter(
+                   inflated.data, inflated.size, unfiltered_stride,
+                   (size_t)height,
+                   bit_depth < 8 ? 1
+                                 : (int)channels * (bit_depth == 16 ? 2 : 1),
+                   unfiltered)) {
         qw_buffer_free(&inflated);
         return 0;
+    }
+    if (unfiltered == NULL) {
+        qw_buffer_free(&inflated);
+        return 0;
+    }
+    if (bit_depth == 16) {
+        if (color_type == 4) {
+            uint8_t *gray16 = (uint8_t *)qw_arena_alloc(
+                arena, pixels * 2u, 1);
+            size_t index;
+            if (gray16 == NULL) {
+                qw_buffer_free(&inflated);
+                return 0;
+            }
+            for (index = 0; index < pixels; index++) {
+                const uint8_t *source = unfiltered + index * 4u;
+                unsigned gray = ((unsigned)source[0] << 8) | source[1];
+                unsigned alpha = ((unsigned)source[2] << 8) | source[3];
+                unsigned inverse = 65535u - alpha;
+                unsigned composited = (gray * alpha + 65535u * inverse) / 65535u;
+                gray16[index * 2u] = (uint8_t)((composited >> 8) & 0xFFu);
+                gray16[index * 2u + 1u] = (uint8_t)(composited & 0xFFu);
+            }
+            out->data = gray16;
+            out->size = pixels * 2u;
+            out->width = width;
+            out->height = height;
+            out->jpeg = 0;
+            out->ccitt = 0;
+            out->jbig2 = 0;
+            out->components = 1;
+            out->bits = 16;
+            qw_buffer_free(&inflated);
+            return 1;
+        }
+        if (color_type == 6) {
+            /* Composite the 16-bit alpha over white and drop it. */
+            uint8_t *rgb16 = (uint8_t *)qw_arena_alloc(
+                arena, pixels * 6u, 1);
+            size_t index;
+            if (rgb16 == NULL) {
+                qw_buffer_free(&inflated);
+                return 0;
+            }
+            for (index = 0; index < pixels; index++) {
+                const uint8_t *source = unfiltered + index * 8u;
+                unsigned red = ((unsigned)source[0] << 8) | source[1];
+                unsigned green = ((unsigned)source[2] << 8) | source[3];
+                unsigned blue = ((unsigned)source[4] << 8) | source[5];
+                unsigned alpha = ((unsigned)source[6] << 8) | source[7];
+                unsigned inverse = 65535u - alpha;
+                unsigned composited[3];
+                int channel;
+                composited[0] = (red * alpha + 65535u * inverse) / 65535u;
+                composited[1] = (green * alpha + 65535u * inverse) / 65535u;
+                composited[2] = (blue * alpha + 65535u * inverse) / 65535u;
+                for (channel = 0; channel < 3; channel++) {
+                    rgb16[index * 6u + (size_t)channel * 2u] =
+                        (uint8_t)((composited[channel] >> 8) & 0xFFu);
+                    rgb16[index * 6u + (size_t)channel * 2u + 1u] =
+                        (uint8_t)(composited[channel] & 0xFFu);
+                }
+            }
+            out->data = rgb16;
+            out->size = pixels * 6u;
+            out->width = width;
+            out->height = height;
+            out->jpeg = 0;
+            out->ccitt = 0;
+            out->jbig2 = 0;
+            out->components = 3;
+            out->bits = 16;
+            qw_buffer_free(&inflated);
+            return 1;
+        }
+        out->data = unfiltered;
+        out->size = (size_t)width * (size_t)height * (size_t)channels * 2u;
+        out->width = width;
+        out->height = height;
+        out->jpeg = 0;
+        out->ccitt = 0;
+        out->jbig2 = 0;
+        out->components = channels;
+        out->bits = 16;
+        qw_buffer_free(&inflated);
+        return 1;
     }
     rgb = (uint8_t *)qw_arena_alloc(arena, pixels * 3u, 1);
     if (rgb == NULL) {
@@ -1108,18 +1349,52 @@ static int qw_pdfw_png_decode(QwArena *arena, const QwImage *image,
     }
     {
         size_t index;
+        size_t step = bit_depth == 16 ? 2u : 1u;
+        size_t sub_row_bytes = bit_depth < 8
+                                   ? ((size_t)width * (size_t)channels *
+                                          (size_t)bit_depth + 7u) /
+                                         8u
+                                   : 0u;
         for (index = 0; index < pixels; index++) {
+            unsigned sub_sample = 0u;
+            if (bit_depth < 8) {
+                size_t row = index / (size_t)width;
+                size_t column = index % (size_t)width;
+                size_t bit_offset = column * (size_t)bit_depth;
+                size_t byte = bit_offset / 8u;
+                unsigned shift = 8u - (unsigned)(bit_offset % 8u) -
+                                 (unsigned)bit_depth;
+                unsigned mask = (1u << bit_depth) - 1u;
+                sub_sample = (unsigned)(unfiltered[row * sub_row_bytes + byte] >>
+                                        shift) &
+                             mask;
+            }
             if (color_type == 0) {
-                uint8_t gray = unfiltered[index];
+                uint8_t gray = bit_depth < 8
+                                   ? (uint8_t)((sub_sample * 255u +
+                                                ((1u << bit_depth) - 1u) /
+                                                    2u) /
+                                               ((1u << bit_depth) - 1u))
+                                   : unfiltered[index * step];
                 rgb[index * 3u] = gray;
                 rgb[index * 3u + 1u] = gray;
                 rgb[index * 3u + 2u] = gray;
             } else if (color_type == 2) {
-                rgb[index * 3u] = unfiltered[index * 3u];
-                rgb[index * 3u + 1u] = unfiltered[index * 3u + 1u];
-                rgb[index * 3u + 2u] = unfiltered[index * 3u + 2u];
+                rgb[index * 3u] = unfiltered[index * 3u * step];
+                rgb[index * 3u + 1u] = unfiltered[(index * 3u + 1u) * step];
+                rgb[index * 3u + 2u] = unfiltered[(index * 3u + 2u) * step];
+            } else if (color_type == 4) {
+                unsigned alpha = unfiltered[index * 2u + 1u];
+                unsigned inverse = 255u - alpha;
+                unsigned gray = (unfiltered[index * 2u] * alpha +
+                                 255u * inverse) /
+                                255u;
+                rgb[index * 3u] = (uint8_t)gray;
+                rgb[index * 3u + 1u] = (uint8_t)gray;
+                rgb[index * 3u + 2u] = (uint8_t)gray;
             } else if (color_type == 3) {
-                unsigned palette_index = unfiltered[index];
+                unsigned palette_index =
+                    bit_depth < 8 ? sub_sample : unfiltered[index];
                 if (palette == NULL ||
                     (size_t)palette_index * 3u + 2u >= palette_size) {
                     qw_buffer_free(&inflated);
@@ -1232,7 +1507,7 @@ static long qw_pdfw_add_image(QwPdfWriter *writer, const QwImage *image) {
             components = 3;
         }
         if (width == 0u || height == 0u ||
-            (components != 1 && components != 3)) {
+            (components != 1 && components != 3 && components != 4)) {
             return -1;
         }
         copy = (uint8_t *)qw_arena_alloc(writer->arena, image->size, 1);
@@ -1246,6 +1521,7 @@ static long qw_pdfw_add_image(QwPdfWriter *writer, const QwImage *image) {
         decoded.height = height;
         decoded.jpeg = 1;
         decoded.components = components;
+        decoded.cmyk = components == 4;
     } else {
         return -1;
     }
@@ -2613,15 +2889,21 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
         } else {
             qw_pdfw_printf(&out,
                            "%lu 0 obj\n<< /Type /XObject /Subtype /Image "
-                           "/Width %u /Height %u /BitsPerComponent 8 "
+                           "/Width %u /Height %u /BitsPerComponent %d "
                            "/ColorSpace /%s",
                            (unsigned long)image_number, image->width,
-                           image->height,
-                           image->jpeg && image->components == 1
-                               ? "DeviceGray"
-                               : "DeviceRGB");
+                           image->height, image->bits == 16 ? 16 : 8,
+                           image->cmyk
+                               ? "DeviceCMYK"
+                               : (image->components == 1 ? "DeviceGray"
+                                                         : "DeviceRGB"));
             if (image->jpeg) {
                 qw_pdfw_puts(&out, " /Filter /DCTDecode");
+                if (image->cmyk) {
+                    /* Adobe CMYK JPEGs store inverted samples. */
+                    qw_pdfw_puts(&out,
+                                 " /Decode [1 0 1 0 1 0 1 0]");
+                }
             }
         }
         qw_pdfw_printf(&out, " /Length %lu >>\nstream\n",

@@ -9,6 +9,7 @@ redistributed freely. Run from the package root:
 It rewrites tests/pdf_fixtures.h.
 """
 
+import base64
 import pathlib
 import zlib
 
@@ -97,6 +98,149 @@ def two_columns():
            b"/Encoding /WinAnsiEncoding >>",
     }
     return build_classic(objects)
+
+
+def stream_object_filtered(dictionary, data, filter_expression):
+    return (("<< " + dictionary.strip() + " /Length %d /Filter %s >>\nstream\n"
+             % (len(data), filter_expression)).encode("latin-1")
+            + data + b"\nendstream")
+
+
+def lzw_encode(data, early_change=1):
+    """PDF LZWDecode stream (7.4.4.2): MSB-first codes, Clear 256, EOD 257.
+
+    The code stream is built first, then packed with the decoder's own
+    code-length schedule so both sides widen at exactly the same code.
+    """
+    table = {bytes([value]): value for value in range(256)}
+    codes = [256]
+    next_code = 258
+    pending = b""
+    for byte in data:
+        combined = pending + bytes([byte])
+        if combined in table:
+            pending = combined
+            continue
+        codes.append(table[pending])
+        if next_code < 4095:
+            table[combined] = next_code
+            next_code += 1
+        else:
+            codes.append(256)
+            table = {bytes([value]): value for value in range(256)}
+            next_code = 258
+        pending = bytes([byte])
+    if pending:
+        codes.append(table[pending])
+    codes.append(257)
+
+    out = bytearray()
+    bit_buffer = 0
+    bit_count = 0
+    width = 9
+    decoder_next = 258
+    decoder_previous = -1
+    for code in codes:
+        bit_buffer = (bit_buffer << width) | code
+        bit_count += width
+        while bit_count >= 8:
+            bit_count -= 8
+            out.append((bit_buffer >> bit_count) & 0xFF)
+        bit_buffer &= (1 << bit_count) - 1
+        if code == 256:
+            width, decoder_next, decoder_previous = 9, 258, -1
+        elif code == 257:
+            decoder_previous = -1
+        elif decoder_previous == -1:
+            decoder_previous = code
+        else:
+            if decoder_next < 4096:
+                decoder_next += 1
+                if width < 12 and decoder_next + early_change == (1 << width):
+                    width += 1
+            decoder_previous = code
+    if bit_count:
+        out.append((bit_buffer << (8 - bit_count)) & 0xFF)
+    return bytes(out)
+
+
+def runlength_encode(data):
+    """PDF RunLengthDecode stream (7.4.5)."""
+    out = bytearray()
+    i = 0
+    n = len(data)
+    while i < n:
+        run = 1
+        while i + run < n and data[i + run] == data[i] and run < 128:
+            run += 1
+        if run >= 3:
+            out.append(257 - run)
+            out.append(data[i])
+            i += run
+            continue
+        start = i
+        i += 1
+        while i < n and i - start < 128:
+            run = 1
+            while i + run < n and data[i + run] == data[i] and run < 3:
+                run += 1
+            if run >= 3:
+                break
+            i += 1
+        chunk = data[start:i]
+        out.append(len(chunk) - 1)
+        out.extend(chunk)
+    out.append(128)
+    return bytes(out)
+
+
+def _page_objects(content_stream):
+    return {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+        3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+           b"/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        4: content_stream,
+        5: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
+           b"/Encoding /WinAnsiEncoding >>",
+    }
+
+
+def lzw_filtered(early_change=1):
+    text = " ".join("w%04d" % index for index in range(200)).encode("latin-1")
+    content = b"BT /F1 8 Tf 72 720 Td (" + text + b") Tj ET\n"
+    dictionary = ""
+    expression = "/LZWDecode"
+    if early_change != 1:
+        dictionary = "/DecodeParms << /EarlyChange %d >>" % early_change
+    return build_classic(_page_objects(stream_object_filtered(
+        dictionary, lzw_encode(content, early_change), expression)))
+
+
+def runlength_filtered():
+    content = (b"BT /F1 12 Tf 72 700 Td (" + b"-" * 200
+               + b" RunLength works) Tj ET\n")
+    return build_classic(_page_objects(stream_object_filtered(
+        "", runlength_encode(content), "/RunLengthDecode")))
+
+
+def filter_chain():
+    content = b"BT /F1 12 Tf 72 700 Td (Chain works) Tj ET\n"
+    payload = base64.a85encode(zlib.compress(content), adobe=False)
+    return build_classic(_page_objects(stream_object_filtered(
+        "", payload, "[/ASCII85Decode /FlateDecode]")))
+
+
+def scaled_text():
+    """Distiller style: Tf 1 with a x10 Tm; Td/TD move in scaled text space."""
+    content = (b"BT /F1 1 Tf 10 0 0 10 72 700 Tm (Scaled) Tj 0 -12 TD"
+               b" (Second) Tj ET\n")
+    return build_classic(_page_objects(stream_object("", content)))
+
+
+def kerned_text():
+    content = b"BT /F1 12 Tf 72 700 Td [(Ker)-500(ning)] TJ ET\n"
+    return build_classic(_page_objects(stream_object("", content)))
 
 
 def tounicode():
@@ -223,6 +367,12 @@ def main():
         "qw_pdf_fixture_xrefstream": xref_stream(),
         "qw_pdf_fixture_damaged_xref": damaged_xref(minimal(False)),
         "qw_pdf_fixture_encrypted": encrypted(),
+        "qw_pdf_fixture_lzw": lzw_filtered(),
+        "qw_pdf_fixture_lzw_early_zero": lzw_filtered(0),
+        "qw_pdf_fixture_runlength": runlength_filtered(),
+        "qw_pdf_fixture_filter_chain": filter_chain(),
+        "qw_pdf_fixture_scaled_text": scaled_text(),
+        "qw_pdf_fixture_kerned_text": kerned_text(),
     }
     fixtures_dir = root / "tests" / "fixtures"
     fixtures_dir.mkdir(exist_ok=True)

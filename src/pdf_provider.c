@@ -240,7 +240,8 @@ static int qw_pdf_read(const QwProvider *provider, QwSource *source,
             return status;
         }
         fixed_page = qw_builder_add_fixed_page(builder, qw_pdf_ir_width(page),
-                                               qw_pdf_ir_height(page), 0);
+                                               qw_pdf_ir_height(page),
+                                               page->rotate);
         if (fixed_page == NULL) {
             qw_pdf_close(document);
             return QW_STATUS_ERR_OUT_OF_MEMORY;

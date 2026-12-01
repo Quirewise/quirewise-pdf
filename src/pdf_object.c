@@ -527,31 +527,37 @@ static QwPdfObj *qw_pdf_parse_number_or_ref(QwPdfLexer *lexer) {
     QwPdfObj *object;
 
     if (qw_pdf_parse_integer(lexer, &integer)) {
-        /* Reference lookahead: <int> <int> R */
-        size_t after_first = lexer->position;
-        long long generation = 0;
-        qw_pdf_skip_whitespace(lexer);
-        if (qw_pdf_parse_integer(lexer, &generation)) {
+        /* ``0.9505`` must be one real, not int 0 followed by .9505. */
+        if (lexer->position < document->size &&
+            document->data[lexer->position] == '.') {
+            lexer->position = start;
+        } else {
+            /* Reference lookahead: <int> <int> R */
+            size_t after_first = lexer->position;
+            long long generation = 0;
             qw_pdf_skip_whitespace(lexer);
-            if (lexer->position < document->size &&
-                document->data[lexer->position] == 'R' &&
-                (lexer->position + 1u >= document->size ||
-                 !qw_pdf_is_regular(document->data[lexer->position + 1u]))) {
-                lexer->position++;
-                object = qw_pdf_new_obj(document->arena, QW_PDF_REF);
-                if (object != NULL) {
-                    object->value.ref.number = integer;
-                    object->value.ref.generation = generation;
+            if (qw_pdf_parse_integer(lexer, &generation)) {
+                qw_pdf_skip_whitespace(lexer);
+                if (lexer->position < document->size &&
+                    document->data[lexer->position] == 'R' &&
+                    (lexer->position + 1u >= document->size ||
+                     !qw_pdf_is_regular(document->data[lexer->position + 1u]))) {
+                    lexer->position++;
+                    object = qw_pdf_new_obj(document->arena, QW_PDF_REF);
+                    if (object != NULL) {
+                        object->value.ref.number = integer;
+                        object->value.ref.generation = generation;
+                    }
+                    return object;
                 }
-                return object;
             }
+            lexer->position = after_first;
+            object = qw_pdf_new_obj(document->arena, QW_PDF_INT);
+            if (object != NULL) {
+                object->value.integer = integer;
+            }
+            return object;
         }
-        lexer->position = after_first;
-        object = qw_pdf_new_obj(document->arena, QW_PDF_INT);
-        if (object != NULL) {
-            object->value.integer = integer;
-        }
-        return object;
     }
     lexer->position = start;
     if (!qw_pdf_parse_real(lexer, &real)) {
@@ -958,6 +964,143 @@ static int qw_pdf_decode_ascii85(const uint8_t *data, size_t size,
     return QW_STATUS_OK;
 }
 
+/* Reads one LZW code; PDF packs codes most-significant bit first. */
+static int qw_pdf_lzw_read_code(const uint8_t *data, size_t size,
+                                size_t *bit_position, int width, int *code) {
+    size_t offset;
+    int value = 0;
+    for (offset = 0; offset < (size_t)width; offset++) {
+        size_t position = *bit_position + offset;
+        if (position / 8u >= size) {
+            return 0;
+        }
+        value = (value << 1) |
+                ((data[position / 8u] >> (7u - (position % 8u))) & 1u);
+    }
+    *bit_position += (size_t)width;
+    *code = value;
+    return 1;
+}
+
+/* LZWDecode (PDF 7.4.4.2): 9-12 bit codes, Clear 256, EOD 257. */
+static int qw_pdf_decode_lzw(const uint8_t *data, size_t size,
+                             int early_change, QwBuffer *out) {
+    uint16_t prefix[4096];
+    uint8_t suffix[4096];
+    uint8_t stack[4096];
+    size_t bit_position = 0;
+    int width = 9;
+    int next_code = 258;
+    int previous = -1;
+    int index;
+
+    for (index = 0; index < 256; index++) {
+        prefix[index] = 0xFFFFu;
+        suffix[index] = (uint8_t)index;
+    }
+    for (;;) {
+        int code;
+        int current;
+        size_t depth = 0;
+        uint8_t first;
+
+        if (!qw_pdf_lzw_read_code(data, size, &bit_position, width, &code)) {
+            break;
+        }
+        if (code == 256) {
+            width = 9;
+            next_code = 258;
+            previous = -1;
+            continue;
+        }
+        if (code == 257) {
+            break;
+        }
+        if (previous < 0) {
+            if (code > 255) {
+                return QW_STATUS_ERR_FORMAT;
+            }
+            if (qw_buffer_append_byte(out, (uint8_t)code) != QW_STATUS_OK) {
+                return QW_STATUS_ERR_OUT_OF_MEMORY;
+            }
+            previous = code;
+            continue;
+        }
+        if (code > next_code) {
+            /* Invalid code: keep the bytes decoded so far. */
+            break;
+        }
+        current = code == next_code ? previous : code;
+        while (current >= 256) {
+            if (depth + 1u >= sizeof(stack) / sizeof(stack[0])) {
+                break;
+            }
+            stack[depth++] = suffix[current];
+            current = prefix[current];
+        }
+        if (depth + 1u >= sizeof(stack) / sizeof(stack[0])) {
+            break;
+        }
+        stack[depth++] = suffix[current];
+        first = suffix[current];
+        while (depth > 0) {
+            if (qw_buffer_append_byte(out, stack[--depth]) != QW_STATUS_OK) {
+                return QW_STATUS_ERR_OUT_OF_MEMORY;
+            }
+        }
+        if (code == next_code &&
+            qw_buffer_append_byte(out, first) != QW_STATUS_OK) {
+            return QW_STATUS_ERR_OUT_OF_MEMORY;
+        }
+        if (next_code < 4096) {
+            prefix[next_code] = (uint16_t)previous;
+            suffix[next_code] = first;
+            next_code++;
+            if (width < 12 && next_code + early_change == (1 << width)) {
+                width++;
+            }
+        }
+        previous = code;
+    }
+    return QW_STATUS_OK;
+}
+
+/* RunLengthDecode (PDF 7.4.5): 0..127 literal run, 129..255 repeat, 128 EOD. */
+static int qw_pdf_decode_runlength(const uint8_t *data, size_t size,
+                                   QwBuffer *out) {
+    size_t i = 0;
+    while (i < size) {
+        uint8_t length = data[i++];
+        size_t count;
+        if (length == 128u) {
+            break;
+        }
+        if (length < 128u) {
+            count = (size_t)length + 1u;
+            if (count > size - i) {
+                count = size - i;
+            }
+            if (qw_buffer_append(out, data + i, count) != QW_STATUS_OK) {
+                return QW_STATUS_ERR_OUT_OF_MEMORY;
+            }
+            i += count;
+        } else {
+            uint8_t value;
+            if (i >= size) {
+                break;
+            }
+            value = data[i++];
+            count = 257u - (size_t)length;
+            while (count-- > 0) {
+                if (qw_buffer_append_byte(out, value) != QW_STATUS_OK) {
+                    return QW_STATUS_ERR_OUT_OF_MEMORY;
+                }
+            }
+        }
+    }
+    return QW_STATUS_OK;
+}
+
 static int qw_pdf_apply_png_predictor(QwPdfDocument *document, QwPdfObj *params,
                                       QwBuffer *data, QwBuffer *out) {
     long long predictor = 1;
@@ -1252,8 +1395,11 @@ const char *qw_pdf_string_text(QwPdfDocument *document, QwPdfObj *object) {
     return result;
 }
 
-int qw_pdf_stream_decode(QwPdfDocument *document, QwPdfObj *stream,
-                         QwBuffer *out, QwError *error) {
+static int qw_pdf_stream_decode_impl(QwPdfDocument *document,
+                                     QwPdfObj *stream, size_t filter_limit,
+                                     int cache, const uint8_t *provided,
+                                     size_t provided_size, QwBuffer *out,
+                                     QwError *error) {
     QwPdfObj *length_object;
     size_t length = 0;
     QwBuffer raw;
@@ -1267,113 +1413,218 @@ int qw_pdf_stream_decode(QwPdfDocument *document, QwPdfObj *stream,
                      "object is not a stream");
         return QW_STATUS_ERR_INVALID_ARGUMENT;
     }
-    if (stream->stream_decoded) {
+    if (cache && stream->stream_decoded) {
         return qw_buffer_append(out, stream->stream_data, stream->stream_size) ==
                        QW_STATUS_OK
                    ? QW_STATUS_OK
                    : QW_STATUS_ERR_OUT_OF_MEMORY;
     }
-    length_object = qw_pdf_stream_dict_get(document, stream, "Length");
-    if (length_object != NULL && length_object->kind == QW_PDF_INT &&
-        length_object->value.integer >= 0) {
-        length = (size_t)length_object->value.integer;
-    }
-    if (length == 0 || stream->stream_offset + length > document->size) {
-        size_t end = 0;
-        if (qw_pdf_find_endstream(document, stream->stream_offset, &end) !=
-            QW_STATUS_OK) {
-            qw_error_set(error, QW_STATUS_ERR_FORMAT, "pdf/stream_truncated",
-                         "stream is not terminated");
-            return QW_STATUS_ERR_FORMAT;
-        }
-        length = end - stream->stream_offset;
-    }
-    qw_buffer_init(&raw);
-    if (length > 0 &&
-        qw_buffer_append(&raw, document->data + stream->stream_offset, length) !=
-            QW_STATUS_OK) {
-        qw_buffer_free(&raw);
-        return QW_STATUS_ERR_OUT_OF_MEMORY;
-    }
-    if (document->crypt.active && raw.size > 0u) {
-        size_t decrypted_size = raw.size;
-        if (!qw_pdf_crypt_decrypt_buffer(document, stream->object_number,
-                                         stream->generation, raw.data,
-                                         &decrypted_size)) {
+    if (provided != NULL) {
+        qw_buffer_init(&raw);
+        if (provided_size > 0u &&
+            qw_buffer_append(&raw, provided, provided_size) != QW_STATUS_OK) {
             qw_buffer_free(&raw);
-            qw_error_set(error, QW_STATUS_ERR_SECURITY, "pdf/decrypt",
-                         "a stream could not be decrypted");
-            return QW_STATUS_ERR_SECURITY;
+            return QW_STATUS_ERR_OUT_OF_MEMORY;
         }
-        raw.size = decrypted_size;
+    } else {
+        length_object = qw_pdf_stream_dict_get(document, stream, "Length");
+        if (length_object != NULL && length_object->kind == QW_PDF_INT &&
+            length_object->value.integer >= 0) {
+            length = (size_t)length_object->value.integer;
+        }
+        if (length == 0 || stream->stream_offset + length > document->size) {
+            size_t end = 0;
+            if (qw_pdf_find_endstream(document, stream->stream_offset, &end) !=
+                QW_STATUS_OK) {
+                qw_error_set(error, QW_STATUS_ERR_FORMAT,
+                             "pdf/stream_truncated",
+                             "stream is not terminated");
+                return QW_STATUS_ERR_FORMAT;
+            }
+            length = end - stream->stream_offset;
+        }
+        qw_buffer_init(&raw);
+        if (length > 0 &&
+            qw_buffer_append(&raw, document->data + stream->stream_offset,
+                             length) != QW_STATUS_OK) {
+            qw_buffer_free(&raw);
+            return QW_STATUS_ERR_OUT_OF_MEMORY;
+        }
+        if (document->crypt.active && raw.size > 0u) {
+            size_t decrypted_size = raw.size;
+            if (!qw_pdf_crypt_decrypt_buffer(document, stream->object_number,
+                                             stream->generation, raw.data,
+                                             &decrypted_size)) {
+                qw_buffer_free(&raw);
+                qw_error_set(error, QW_STATUS_ERR_SECURITY, "pdf/decrypt",
+                             "a stream could not be decrypted");
+                return QW_STATUS_ERR_SECURITY;
+            }
+            raw.size = decrypted_size;
+        }
     }
     qw_buffer_init(&current);
 
     filter = qw_pdf_stream_dict_get(document, stream, "Filter");
     if (filter == NULL) {
         status = qw_buffer_append(&current, raw.data, raw.size);
-    } else if (filter->kind == QW_PDF_NAME) {
-        if (strcmp(filter->value.name, "FlateDecode") == 0 ||
-            strcmp(filter->value.name, "Fl") == 0) {
-            status = qw_inflate(raw.data, raw.size, 0, &current, error);
-        } else if (strcmp(filter->value.name, "ASCIIHexDecode") == 0 ||
-                   strcmp(filter->value.name, "AHx") == 0) {
-            status = qw_pdf_decode_asciihex(raw.data, raw.size, &current);
-        } else if (strcmp(filter->value.name, "ASCII85Decode") == 0 ||
-                   strcmp(filter->value.name, "A85") == 0) {
-            status = qw_pdf_decode_ascii85(raw.data, raw.size, &current);
-        } else {
-            qw_error_set(error, QW_STATUS_ERR_UNSUPPORTED, "pdf/filter",
-                         "unsupported stream filter");
-            qw_error_set_location(error, filter->value.name);
-            status = QW_STATUS_ERR_UNSUPPORTED;
-        }
-    } else if (filter->kind == QW_PDF_ARRAY) {
-        status = qw_buffer_append(&current, raw.data, raw.size);
     } else {
-        status = QW_STATUS_ERR_FORMAT;
-    }
-    qw_buffer_free(&raw);
-
-    if (status == QW_STATUS_OK) {
-        QwBuffer predicted;
         QwPdfObj *decode_params = qw_pdf_stream_dict_get(document, stream,
                                                          "DecodeParms");
+        size_t filter_count = 1;
+        size_t filter_index;
+
         if (decode_params == NULL) {
             decode_params = qw_pdf_stream_dict_get(document, stream, "DP");
         }
-        qw_buffer_init(&predicted);
-        status = qw_pdf_apply_png_predictor(document, decode_params, &current,
-                                            &predicted);
+        if (filter->kind == QW_PDF_ARRAY) {
+            filter_count = filter->value.array.count;
+        } else if (filter->kind != QW_PDF_NAME) {
+            status = QW_STATUS_ERR_FORMAT;
+        }
         if (status == QW_STATUS_OK) {
+            status = qw_buffer_append(&current, raw.data, raw.size);
+        }
+        for (filter_index = 0;
+             status == QW_STATUS_OK && filter_index < filter_count &&
+             (filter_limit == 0u || filter_index < filter_limit);
+             filter_index++) {
+            QwPdfObj *entry =
+                filter->kind == QW_PDF_ARRAY
+                    ? qw_pdf_array_get(document, filter, filter_index)
+                    : filter;
+            QwPdfObj *stage_params = NULL;
+            QwBuffer next;
+            int predictor_stage = 0;
+
+            if (entry == NULL || entry->kind != QW_PDF_NAME) {
+                status = QW_STATUS_ERR_FORMAT;
+                break;
+            }
+            if (decode_params != NULL && decode_params->kind == QW_PDF_ARRAY) {
+                stage_params = qw_pdf_array_get(document, decode_params,
+                                                filter_index);
+            } else if (filter_index == 0) {
+                stage_params = decode_params;
+            }
+            qw_buffer_init(&next);
+            if (strcmp(entry->value.name, "FlateDecode") == 0 ||
+                strcmp(entry->value.name, "Fl") == 0) {
+                status = qw_inflate(current.data, current.size, 0, &next, error);
+                predictor_stage = 1;
+            } else if (strcmp(entry->value.name, "ASCIIHexDecode") == 0 ||
+                       strcmp(entry->value.name, "AHx") == 0) {
+                status = qw_pdf_decode_asciihex(current.data, current.size,
+                                                &next);
+            } else if (strcmp(entry->value.name, "ASCII85Decode") == 0 ||
+                       strcmp(entry->value.name, "A85") == 0) {
+                status = qw_pdf_decode_ascii85(current.data, current.size,
+                                               &next);
+            } else if (strcmp(entry->value.name, "LZWDecode") == 0 ||
+                       strcmp(entry->value.name, "LZW") == 0) {
+                long long early_change = 1;
+                if (stage_params != NULL) {
+                    early_change = qw_pdf_obj_int(
+                        document,
+                        qw_pdf_dict_get(document, stage_params, "EarlyChange"),
+                        1);
+                }
+                status = qw_pdf_decode_lzw(current.data, current.size,
+                                           early_change == 0 ? 0 : 1, &next);
+                predictor_stage = 1;
+            } else if (strcmp(entry->value.name, "RunLengthDecode") == 0 ||
+                       strcmp(entry->value.name, "RL") == 0) {
+                status = qw_pdf_decode_runlength(current.data, current.size,
+                                                 &next);
+            } else {
+                qw_error_set(error, QW_STATUS_ERR_UNSUPPORTED, "pdf/filter",
+                             "unsupported stream filter");
+                qw_error_set_location(error, entry->value.name);
+                status = QW_STATUS_ERR_UNSUPPORTED;
+            }
+            if (status == QW_STATUS_OK && predictor_stage) {
+                QwBuffer predicted;
+                int predictor_status;
+                qw_buffer_init(&predicted);
+                predictor_status = qw_pdf_apply_png_predictor(
+                    document, stage_params, &next, &predicted);
+                if (predictor_status == QW_STATUS_OK) {
+                    qw_buffer_free(&next);
+                    next = predicted;
+                } else if (predictor_status == QW_STATUS_ERR_UNSUPPORTED) {
+                    /* No predictor: keep the decoded bytes. */
+                    qw_buffer_free(&predicted);
+                } else {
+                    qw_buffer_free(&predicted);
+                    status = predictor_status;
+                }
+            }
             qw_buffer_free(&current);
-            current = predicted;
-        } else if (status == QW_STATUS_ERR_UNSUPPORTED) {
-            /* No predictor: keep the decoded bytes. */
-            qw_buffer_free(&predicted);
-            status = QW_STATUS_OK;
-        } else {
-            qw_buffer_free(&predicted);
+            current = next;
         }
     }
+    qw_buffer_free(&raw);
     if (status == QW_STATUS_OK) {
-        uint8_t *copy = (uint8_t *)qw_arena_alloc(document->arena,
-                                                  current.size ? current.size : 1u,
-                                                  1);
-        if (copy == NULL) {
-            status = QW_STATUS_ERR_OUT_OF_MEMORY;
-        } else {
-            if (current.size > 0) {
-                memcpy(copy, current.data, current.size);
-            }
-            stream->stream_data = copy;
-            stream->stream_size = current.size;
-            stream->stream_decoded = 1;
+        if (!cache) {
             status = qw_buffer_append(out, current.data, current.size);
+        } else {
+            uint8_t *copy = (uint8_t *)qw_arena_alloc(
+                document->arena, current.size ? current.size : 1u, 1);
+            if (copy == NULL) {
+                status = QW_STATUS_ERR_OUT_OF_MEMORY;
+            } else {
+                if (current.size > 0) {
+                    memcpy(copy, current.data, current.size);
+                }
+                stream->stream_data = copy;
+                stream->stream_size = current.size;
+                stream->stream_decoded = 1;
+                status = qw_buffer_append(out, current.data, current.size);
+            }
         }
     }
     qw_buffer_free(&current);
     return status;
+}
+
+int qw_pdf_stream_decode(QwPdfDocument *document, QwPdfObj *stream,
+                         QwBuffer *out, QwError *error) {
+    return qw_pdf_stream_decode_impl(document, stream, 0u, 1, NULL, 0u, out,
+                                     error);
+}
+
+/* Decodes only the first filter_limit filters, so a caller can strip filter
+ * wrappers (ASCII85, Flate, ...) in front of an image codec. */
+int qw_pdf_stream_decode_partial(QwPdfDocument *document, QwPdfObj *stream,
+                                 size_t filter_limit, QwBuffer *out,
+                                 QwError *error) {
+    if (filter_limit == 0u) {
+        qw_error_set(error, QW_STATUS_ERR_INVALID_ARGUMENT, "pdf/filter_limit",
+                     "at least one filter must be decoded");
+        return QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    return qw_pdf_stream_decode_impl(document, stream, filter_limit, 0, NULL,
+                                     0u, out, error);
+}
+
+int qw_pdf_stream_decode_buffer(QwPdfDocument *document, QwPdfObj *stream,
+                                const uint8_t *raw, size_t raw_size,
+                                QwBuffer *out, QwError *error) {
+    return qw_pdf_stream_decode_impl(document, stream, 0u, 0, raw, raw_size,
+                                     out, error);
+}
+
+int qw_pdf_stream_decode_partial_buffer(QwPdfDocument *document,
+                                        QwPdfObj *stream, const uint8_t *raw,
+                                        size_t raw_size, size_t filter_limit,
+                                        QwBuffer *out, QwError *error) {
+    if (filter_limit == 0u) {
+        qw_error_set(error, QW_STATUS_ERR_INVALID_ARGUMENT, "pdf/filter_limit",
+                     "at least one filter must be decoded");
+        return QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    return qw_pdf_stream_decode_impl(document, stream, filter_limit, 0, raw,
+                                     raw_size, out, error);
 }
 
 const uint8_t *qw_pdf_stream_raw(QwPdfDocument *document, QwPdfObj *stream,
@@ -1482,11 +1733,14 @@ static int qw_pdf_append_content(QwPdfDocument *document, QwPdfObj *contents,
 }
 
 static int qw_pdf_collect_pages(QwPdfDocument *document, QwPdfObj *node,
-                                QwPdfObj *inherited_media, QwPdfObj *inherited_resources,
+                                QwPdfObj *inherited_media,
+                                QwPdfObj *inherited_crop,
+                                QwPdfObj *inherited_resources,
                                 long long inherited_rotate, int depth) {
     QwPdfObj *type;
     QwPdfObj *kids;
     QwPdfObj *media = inherited_media;
+    QwPdfObj *crop = inherited_crop;
     QwPdfObj *resources = inherited_resources;
     long long rotate = inherited_rotate;
 
@@ -1505,6 +1759,10 @@ static int qw_pdf_collect_pages(QwPdfDocument *document, QwPdfObj *node,
         local = qw_pdf_dict_get(document, node, "MediaBox");
         if (local != NULL) {
             media = local;
+        }
+        local = qw_pdf_dict_get(document, node, "CropBox");
+        if (local != NULL) {
+            crop = local;
         }
         local = qw_pdf_dict_get(document, node, "Resources");
         if (local != NULL) {
@@ -1536,6 +1794,29 @@ static int qw_pdf_collect_pages(QwPdfDocument *document, QwPdfObj *node,
                 page.media_x1 = qw_pdf_obj_number(document, box[2], 612);
                 page.media_y1 = qw_pdf_obj_number(document, box[3], 792);
             }
+            /* The CropBox is the visible page rectangle when it is present
+             * (matching MuPDF's page geometry). */
+            if (crop != NULL && crop->kind == QW_PDF_ARRAY &&
+                crop->value.array.count == 4) {
+                double crop_x0;
+                double crop_y0;
+                double crop_x1;
+                double crop_y1;
+                for (i = 0; i < 4; i++) {
+                    box[i] = qw_pdf_array_get(document, crop, i);
+                }
+                crop_x0 = qw_pdf_obj_number(document, box[0], page.media_x0);
+                crop_y0 = qw_pdf_obj_number(document, box[1], page.media_y0);
+                crop_x1 = qw_pdf_obj_number(document, box[2], page.media_x1);
+                crop_y1 = qw_pdf_obj_number(document, box[3], page.media_y1);
+                if (crop_x1 > crop_x0 && crop_y1 > crop_y0) {
+                    page.has_crop = 1;
+                    page.crop_x0 = crop_x0;
+                    page.crop_y0 = crop_y0;
+                    page.crop_x1 = crop_x1;
+                    page.crop_y1 = crop_y1;
+                }
+            }
             qw_buffer_init(&page.content);
             if (qw_pdf_append_content(document,
                                       qw_pdf_dict_get(document, node, "Contents"),
@@ -1556,8 +1837,8 @@ static int qw_pdf_collect_pages(QwPdfDocument *document, QwPdfObj *node,
             size_t i;
             for (i = 0; i < kids->value.array.count; i++) {
                 int status = qw_pdf_collect_pages(
-                    document, kids->value.array.items[i], media, resources,
-                    rotate, depth + 1);
+                    document, kids->value.array.items[i], media, crop,
+                    resources, rotate, depth + 1);
                 if (status != QW_STATUS_OK) {
                     return status;
                 }
@@ -2323,9 +2604,9 @@ int qw_pdf_open(QwSource *source, const QwLimits *limits, int repair_level,
         }
         return QW_STATUS_ERR_FORMAT;
     }
-    status = qw_pdf_collect_pages(document,
-                                  qw_pdf_dict_get(document, document->root, "Pages"),
-                                  NULL, NULL, 0, 0);
+    status = qw_pdf_collect_pages(
+        document, qw_pdf_dict_get(document, document->root, "Pages"), NULL,
+        NULL, NULL, 0, 0);
     if (status != QW_STATUS_OK) {
         size_t page_index;
         for (page_index = 0; page_index < document->page_count; page_index++) {

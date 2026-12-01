@@ -1,8 +1,8 @@
-﻿/*
+/*
  * Standard Security Handler support for the v0.4 PDF reader.
  *
- * Supports RC4 (V1/V2, R2/R3) and AES-128 (V4/AESV2, R4) with a user or owner
- * password. AES-256 (V5/R5/R6) is detected and reported as unsupported.
+ * Supports RC4 (V1/V2, R2/R3), AES-128 (V4/AESV2, R4) and AES-256
+ * (V5/R5/R6, including the R6 hash) with a user or owner password.
  */
 
 #include <stdlib.h>
@@ -365,9 +365,9 @@ int qw_pdf_crypt_setup(QwPdfDocument *document, QwPdfObj *encrypt,
     if (version == 4) {
         if (qw_pdf_crypt_contains_name(document, encrypt, "AESV3", 0)) {
             document->crypt.unsupported = 1;
-            qw_error_set(error, QW_STATUS_ERR_UNSUPPORTED, "pdf/aes256",
-                         "AES-256 encrypted PDFs are not supported yet");
-            return QW_STATUS_ERR_UNSUPPORTED;
+            qw_error_set(error, QW_STATUS_ERR_FORMAT, "pdf/aes256",
+                         "AESV3 requires encryption revision 5 or 6");
+            return QW_STATUS_ERR_FORMAT;
         }
         /* V4 with /CFM /AESV2 is the common case. Treat V4 as AES unless it
          * explicitly says V2 (RC4); the nested /CF dictionary may not be fully
