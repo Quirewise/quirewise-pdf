@@ -92,6 +92,10 @@ target_include_directories(quirewise_pdf
 target_link_libraries(quirewise_pdf
     PUBLIC Quirewise::Core
     PRIVATE $<BUILD_INTERFACE:Quirewise::Base>)
+if(NOT WIN32 AND NOT MSVC)
+    # The rasteriser uses pow/sqrt from libm; static archives do not link it.
+    target_link_libraries(quirewise_pdf INTERFACE m)
+endif()
 
 if(MSVC)
     target_compile_options(quirewise_pdf PRIVATE /W4)
