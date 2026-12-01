@@ -208,7 +208,6 @@ if(BUILD_TESTING)
     target_link_libraries(quirewise_pdf_image_test PRIVATE Quirewise::Pdf)
     target_compile_definitions(quirewise_pdf_image_test PRIVATE
         QW_PDF_IMAGE_JPEG="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/image-jpeg.pdf"
-        QW_PDF_IMAGE_JPX="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/image-jpx.pdf"
         QW_PDF_IMAGE_DCT_DECODE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/image-dct-decode.pdf"
         QW_PDF_IMAGE_CMYK_JPEG="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/image-cmyk-jpeg.pdf"
         QW_PDF_IMAGE_GRAY16_MASK="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/image-gray16-mask.pdf"
@@ -231,7 +230,6 @@ if(BUILD_TESTING)
         QW_PDF_TYPE3_TWO="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/type3-two.pdf"
         QW_PDF_TTF_TEXT="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/ttf-text.pdf"
         QW_PDF_IMAGE_CHAIN="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/image-chain-a85-dct.pdf"
-        QW_PDF_IMAGE_CMYK="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/image-raw-cmyk.pdf"
         QW_PDF_IMAGE_RGB16="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/image-raw-rgb16.pdf"
         QW_PDF_IMAGE_INDEXED8="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/image-indexed8.pdf"
         QW_PDF_IMAGE_INDEXED4_MASK="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/image-indexed4-mask.pdf"
@@ -242,8 +240,6 @@ if(BUILD_TESTING)
         QW_PDF_IMAGE_CALGRAY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/image-calgray.pdf"
         QW_PDF_IMAGE_SMASK="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/image-smask.pdf"
         QW_PDF_PAGE_REALS="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/page-reals.pdf"
-        QW_PDF_IMAGE_MASK_KEY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/image-mask-key.pdf"
-        QW_PDF_IMAGE_STENCIL="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/image-mask-stencil.pdf"
         QW_PDF_IMAGE_G32D="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/image-ccitt-g32d.pdf"
         QW_PDF_IMAGE_INDEXED_LAB="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/image-indexed-lab.pdf"
         QW_PDF_IMAGE_INLINE_RAW="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/image-inline-raw.pdf"

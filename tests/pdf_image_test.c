@@ -267,27 +267,37 @@ static const QwFixedBlock *first_image_block(const char *path,
     return result;
 }
 
-static int check_image(const char *path, const char *media_type,
-                       unsigned char first, unsigned char second) {
+static int check_image_named(const char *path, const char *media_type,
+                             unsigned char first, unsigned char second) {
     QwDocument *document = NULL;
     const QwFixedBlock *block = first_image_block(path, &document);
 
     if (block == NULL) {
         qw_document_free(document);
-        return fail("no Fixed image block was produced");
+        fprintf(stderr, "pdf_image_test[%s]: no Fixed image block\n", path);
+        return 1;
     }
     if (block->image.size < 4u || block->image.data == NULL) {
         qw_document_free(document);
-        return fail("the image block carries no payload");
+        fprintf(stderr, "pdf_image_test[%s]: empty payload\n", path);
+        return 1;
     }
     if (block->image.media_type == NULL ||
         strcmp(block->image.media_type, media_type) != 0) {
         qw_document_free(document);
-        return fail("unexpected image media type");
+        fprintf(stderr, "pdf_image_test[%s]: media type %s, expected %s\n",
+                path, block->image.media_type ? block->image.media_type
+                                              : "(none)",
+                media_type);
+        return 1;
     }
     if (block->image.data[0] != first || block->image.data[1] != second) {
         qw_document_free(document);
-        return fail("the payload does not start with the codec signature");
+        fprintf(stderr,
+                "pdf_image_test[%s]: signature %02X %02X, expected %02X %02X\n",
+                path, block->image.data[0], block->image.data[1], first,
+                second);
+        return 1;
     }
     if (block->image.pixel_width == 0u || block->image.pixel_height == 0u) {
         qw_document_free(document);
@@ -295,6 +305,11 @@ static int check_image(const char *path, const char *media_type,
     }
     qw_document_free(document);
     return 0;
+}
+
+static int check_image(const char *path, const char *media_type,
+                       unsigned char first, unsigned char second) {
+    return check_image_named(path, media_type, first, second);
 }
 
 static int check_page_size(const char *path, double width, double height) {
