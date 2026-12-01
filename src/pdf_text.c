@@ -743,7 +743,47 @@ static QwPdfFont *qw_pdf_load_font(QwPdfExtractor *extractor,
 
 /* ------------------------------------------------------------- extract ---- */
 
+/* A run that is nothing but spaces must not become its own text run: the flow
+ * projection already separates runs with a space, so a separate space run
+ * would double it. Fold it into the preceding run instead. */
+static int qw_pdf_run_is_spaces(const QwPdfTextRun *run) {
+    const char *text = run->text;
+    if (text == NULL || text[0] == '\0') {
+        return 0;
+    }
+    while (*text != '\0') {
+        if (*text != ' ') {
+            return 0;
+        }
+        text++;
+    }
+    return 1;
+}
+
 static int qw_pdf_push_run(QwPdfExtractor *extractor, const QwPdfTextRun *run) {
+    if (qw_pdf_run_is_spaces(run) && extractor->run_count > 0u) {
+        QwPdfTextRun *previous = &extractor->runs[extractor->run_count - 1u];
+        if (previous->text != NULL && previous->text[0] != '\0') {
+            size_t length = strlen(previous->text);
+            if (previous->text[length - 1u] != ' ') {
+                char *merged = (char *)qw_arena_alloc(extractor->arena,
+                                                     length + 2u, 1);
+                if (merged != NULL) {
+                    memcpy(merged, previous->text, length);
+                    merged[length] = ' ';
+                    merged[length + 1u] = '\0';
+                    previous->text = merged;
+                    if (run->bbox.x1 > previous->bbox.x1) {
+                        previous->bbox.x1 = run->bbox.x1;
+                    }
+                    if (run->bbox.y1 > previous->bbox.y1) {
+                        previous->bbox.y1 = run->bbox.y1;
+                    }
+                }
+            }
+            return QW_STATUS_OK;
+        }
+    }
     if (extractor->run_count == extractor->run_capacity) {
         size_t capacity = extractor->run_capacity ? extractor->run_capacity * 2u : 64u;
         QwPdfTextRun *grown = (QwPdfTextRun *)qw_arena_alloc(
