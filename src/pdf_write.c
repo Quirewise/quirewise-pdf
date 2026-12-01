@@ -67,6 +67,8 @@ typedef struct QwPdfWPage {
     size_t link_count;
     size_t *image_ids;
     size_t image_count;
+    double width;  /* page box in points */
+    double height;
 } QwPdfWPage;
 
 typedef struct QwPdfWImage {
@@ -1601,6 +1603,8 @@ static int qw_pdfw_new_page(QwPdfWriter *writer) {
                writer->page_count * sizeof(QwPdfWPage));
     }
     memset(&grown[writer->page_count], 0, sizeof(QwPdfWPage));
+    grown[writer->page_count].width = QW_PDFW_PAGE_WIDTH;
+    grown[writer->page_count].height = QW_PDFW_PAGE_HEIGHT;
     qw_buffer_init(&grown[writer->page_count].content);
     writer->pages = grown;
     writer->page_count++;
@@ -1944,8 +1948,25 @@ static int qw_pdfw_figure(QwPdfWriter *writer, const QwBlock *block,
         double scale_x;
         double scale_y;
         double scale;
+        QwPdfWPage *page = qw_pdfw_current(writer);
         width = decoded->width > 0u ? (double)decoded->width : 320.0;
         height = decoded->height > 0u ? (double)decoded->height : 200.0;
+        if (page != NULL && page->content.size == 0u &&
+            writer->page_count == 1u) {
+            /* An image that opens the document gets a page sized to itself. */
+            page->width = width;
+            page->height = height;
+            if (qw_pdfw_page_add_image(page, writer->arena,
+                                       (size_t)image_id) != QW_STATUS_OK) {
+                return QW_STATUS_ERR_OUT_OF_MEMORY;
+            }
+            qw_pdfw_printf(&page->content,
+                           "q %.2f 0 0 %.2f 0 0 cm /Im%ld Do Q\n", width,
+                           height, image_id + 1);
+            *y = page->height;
+            writer->cursor_y = *y;
+            return QW_STATUS_OK;
+        }
         scale_x = max_width / width;
         scale_y = max_height / height;
         scale = scale_x < scale_y ? scale_x : scale_y;
@@ -2531,8 +2552,8 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
         qw_pdfw_printf(&out,
                        "%lu 0 obj\n<< /Type /Page /Parent 2 0 R "
                        "/MediaBox [0 0 %.0f %.0f] /Resources << /Font << ",
-                       (unsigned long)page_number, QW_PDFW_PAGE_WIDTH,
-                       QW_PDFW_PAGE_HEIGHT);
+                       (unsigned long)page_number, writer.pages[i].width,
+                       writer.pages[i].height);
         if (!pdfa) {
             for (j = 0; j < 7u; j++) {
                 qw_pdfw_printf(&out, "/F%lu %lu 0 R ",
