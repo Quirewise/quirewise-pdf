@@ -344,9 +344,15 @@ static int cff_find_char_strings(const CffContext *context, CffIndex *out) {
                           out);
 }
 
+static int cff_sink_line(CffSink *sink, double x, double y);
+
 static int cff_sink_move(CffSink *sink, double x, double y) {
-    sink->x = x;
-    sink->y = y;
+    /* The move point is the contour's first vertex: a filled outline needs it,
+     * otherwise the closing edge runs from the last point back to the second
+     * one and the polygon is clipped by a diagonal. */
+    if (!cff_sink_line(sink, x, y)) {
+        return 0;
+    }
     sink->start_x = x;
     sink->start_y = y;
     sink->have_start = 1;

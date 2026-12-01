@@ -47,9 +47,9 @@ soft mask or a mirrored CTM (the result is emitted as PNG) (single filter or fil
            and painting it through the same path machinery; text in an
            embedded TrueType font is rendered from its glyf outlines
            (quadratic curves flattened into 8 line segments per step); CFF
-           text is rendered through a Type2 charstring interpreter, but its
-           glyph placement is still experimental (the rendered block can be
-           offset from the reference rasteriser); non-embedded fonts are not
+           text is rendered through a Type2 charstring interpreter: its
+           outlines match fontTools glyph by glyph and the rendered page agrees
+           with MuPDF to within anti-aliasing; non-embedded fonts are not
            rasterised;
            cubic Bezier segments (`c`/`v`/`y`) are flattened into 16 straight
            pieces (differences from MuPDF stay within the antialiasing and

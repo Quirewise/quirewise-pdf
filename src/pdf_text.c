@@ -1059,6 +1059,123 @@ static void qw_pdf_render_ttf_glyph(QwPdfExtractor *extractor, uint32_t gid) {
 }
 
 
+/* Glyph names for the printable ASCII range (WinAnsi codes 32..126). */
+static const char *const qw_pdf_ascii_glyph_names[95] = {
+    "space", "exclam", "quotedbl", "numbersign", "dollar", "percent",
+    "ampersand", "quotesingle", "parenleft", "parenright", "asterisk", "plus",
+    "comma", "hyphen", "period", "slash", "zero", "one", "two", "three",
+    "four", "five", "six", "seven", "eight", "nine", "colon", "semicolon",
+    "less", "equal", "greater", "question", "at", "A", "B", "C", "D", "E",
+    "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S",
+    "T", "U", "V", "W", "X", "Y", "Z", "bracketleft", "backslash",
+    "bracketright", "asciicircum", "underscore", "grave", "a", "b", "c", "d",
+    "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r",
+    "s", "t", "u", "v", "w", "x", "y", "z", "braceleft", "bar", "braceright",
+    "asciitilde"};
+
+static const char *qw_pdf_type3_glyph_name(QwPdfDocument *document,
+                                           QwPdfObj *encoding, uint32_t code);
+
+static const char *qw_pdf_cff_code_name(QwPdfExtractor *extractor,
+                                        uint32_t code) {
+    QwPdfGState *state = &extractor->state;
+    QwPdfObj *encoding;
+    const char *name;
+    if (state->font == NULL) {
+        return NULL;
+    }
+    encoding = qw_pdf_dict_get(extractor->document, state->font->dict,
+                               "Encoding");
+    name = qw_pdf_type3_glyph_name(extractor->document, encoding, code);
+    if (name != NULL) {
+        return name;
+    }
+    if (code >= 32u && code <= 126u) {
+        return qw_pdf_ascii_glyph_names[code - 32u];
+    }
+    return NULL;
+}
+
+/* Renders one CFF glyph through the shared path painter (already flattened). */
+static void qw_pdf_render_cff_glyph(QwPdfExtractor *extractor, uint32_t gid) {
+    QwPdfGState *state = &extractor->state;
+    QwPdfCffGlyph glyph;
+    QwPdfPoint points[4096];
+    size_t subpath_start[64];
+    size_t subpath_count = 0u;
+    size_t total = 0u;
+    double scale;
+    double matrix_a = 0.001;
+    double matrix_d = 0.001;
+    QwPdfMatrix combined;
+    double m[6];
+    size_t contour;
+    size_t start = 0u;
+    double min_x = 0.0;
+    double min_y = 0.0;
+    double max_x = 0.0;
+    double max_y = 0.0;
+
+    if (state->font == NULL || state->font->cff_data == NULL ||
+        state->font->cff_size == 0u) {
+        return;
+    }
+    if (!qw_pdf_cff_glyph_outline(state->font->cff_data,
+                                  state->font->cff_size, gid, &glyph)) {
+        return;
+    }
+    if (glyph.count == 0u || glyph.contour_count == 0u) {
+        qw_pdf_cff_glyph_free(&glyph);
+        return;
+    }
+    qw_pdf_cff_font_matrix(state->font->cff_data, state->font->cff_size,
+                           &matrix_a, &matrix_d);
+    scale = (state->font_size > 0.0 ? state->font_size : 1.0);
+    combined = qw_pdf_concat(&state->text_matrix, &state->ctm);
+    m[0] = combined.a * matrix_a * scale;
+    m[1] = combined.b * matrix_a * scale;
+    m[2] = combined.c * matrix_d * scale;
+    m[3] = combined.d * matrix_d * scale;
+    m[4] = combined.e;
+    m[5] = combined.f;
+    for (contour = 0u; contour < glyph.contour_count; ++contour) {
+        size_t end = glyph.contour_end[contour];
+        size_t index;
+        if (end < start || end >= glyph.count || subpath_count >= 64u) {
+            start = end + 1u;
+            continue;
+        }
+        subpath_start[subpath_count++] = total;
+        for (index = start; index <= end && total < 4096u; ++index) {
+            double x = (double)glyph.x[index];
+            double y = (double)glyph.y[index];
+            points[total].x = m[0] * x + m[2] * y + m[4];
+            points[total].y = m[1] * x + m[3] * y + m[5];
+            total++;
+        }
+        start = end + 1u;
+    }
+    qw_pdf_cff_glyph_free(&glyph);
+    if (total < 3u || subpath_count == 0u) {
+        return;
+    }
+    min_x = max_x = points[0].x;
+    min_y = max_y = points[0].y;
+    {
+        size_t index;
+        for (index = 0u; index < total; ++index) {
+            if (points[index].x < min_x) min_x = points[index].x;
+            if (points[index].x > max_x) max_x = points[index].x;
+            if (points[index].y < min_y) min_y = points[index].y;
+            if (points[index].y > max_y) max_y = points[index].y;
+        }
+    }
+    qw_pdf_paint_shape2(extractor, points, subpath_start, subpath_count, total,
+                        0, 1, NULL, NULL, 0u, 0u,
+                        qw_pdf_rgb_color(state), 0u, min_x, min_y, max_x,
+                        max_y);
+}
+
 /* Resolves a glyph name for a Type3 character code from /Encoding. */
 static const char *qw_pdf_type3_glyph_name(QwPdfDocument *document,
                                            QwPdfObj *encoding,
@@ -1314,6 +1431,20 @@ static void qw_pdf_show_string(QwPdfExtractor *extractor, const uint8_t *data,
         advance += char_advance;
         if (state->font_is_type3) {
             qw_pdf_render_type3_glyph(extractor, code);
+            qw_pdf_matrix_translate(&state->text_matrix,
+                                    char_advance * state->horizontal_scale /
+                                        100.0,
+                                    0);
+        } else if (state->font != NULL && state->font->is_cff &&
+                   state->font->cff_size > 0u) {
+            const char *glyph_name = qw_pdf_cff_code_name(extractor, code);
+            uint32_t gid = 0u;
+            if (glyph_name != NULL &&
+                qw_pdf_cff_gid_for_name(state->font->cff_data,
+                                        state->font->cff_size, glyph_name,
+                                        &gid)) {
+                qw_pdf_render_cff_glyph(extractor, gid);
+            }
             qw_pdf_matrix_translate(&state->text_matrix,
                                     char_advance * state->horizontal_scale /
                                         100.0,

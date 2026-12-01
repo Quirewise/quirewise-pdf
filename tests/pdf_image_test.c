@@ -73,6 +73,9 @@
 #ifndef QW_PDF_TTF_TEXT
 #  define QW_PDF_TTF_TEXT "ttf-text.pdf"
 #endif
+#ifndef QW_PDF_CFF_TEXT
+#  define QW_PDF_CFF_TEXT "cff-text.pdf"
+#endif
 #ifndef QW_PDF_IMAGE_CHAIN
 #  define QW_PDF_IMAGE_CHAIN "image-chain-a85-dct.pdf"
 #endif
@@ -422,6 +425,9 @@ int main(void) {
         return 1;
     }
     if (check_image(QW_PDF_TTF_TEXT, "image/png", 0x89u, 'P') != 0) {
+        return 1;
+    }
+    if (check_image(QW_PDF_CFF_TEXT, "image/png", 0x89u, 'P') != 0) {
         return 1;
     }
     /* [/ASCII85Decode /DCTDecode]: the wrappers are stripped first. */

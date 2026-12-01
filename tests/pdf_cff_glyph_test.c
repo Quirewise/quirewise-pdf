@@ -82,10 +82,13 @@ static int check_minimal_cff(const char *path)
         ok = 0;
     }
     if (ok) {
-        if (glyph.count != 3u || glyph.contour_count != 1u ||
-            glyph.x[0] != 500.0f || glyph.y[0] != 0.0f ||
-            glyph.x[1] != 500.0f || glyph.y[1] != 500.0f ||
-            glyph.x[2] != 0.0f || glyph.y[2] != 500.0f) {
+        /* The move point is the contour's first vertex, so the square yields
+         * four points starting at the origin. */
+        if (glyph.count != 4u || glyph.contour_count != 1u ||
+            glyph.x[0] != 0.0f || glyph.y[0] != 0.0f ||
+            glyph.x[1] != 500.0f || glyph.y[1] != 0.0f ||
+            glyph.x[2] != 500.0f || glyph.y[2] != 500.0f ||
+            glyph.x[3] != 0.0f || glyph.y[3] != 500.0f) {
             ok = 0;
         }
         qw_pdf_cff_glyph_free(&glyph);
@@ -164,8 +167,9 @@ static int check_callsubr(const char *path)
         ok = 0;
     }
     if (ok) {
-        if (glyph.count != 1u || glyph.x[0] < 99.99f || glyph.x[0] > 100.01f ||
-            glyph.y[0] < 49.99f || glyph.y[0] > 50.01f) {
+        if (glyph.count != 2u || glyph.x[0] != 0.0f || glyph.y[0] != 0.0f ||
+            glyph.x[1] < 99.99f || glyph.x[1] > 100.01f ||
+            glyph.y[1] < 49.99f || glyph.y[1] > 50.01f) {
             ok = 0;
         }
         qw_pdf_cff_glyph_free(&glyph);
