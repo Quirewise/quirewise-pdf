@@ -43,6 +43,10 @@ soft mask or a mirrored CTM (the result is emitted as PNG) (single filter or fil
            (`S`, `s`, `B`, `B*`, `b`, `b*`) are approximated by thick segment
            quads with square joint patches, unioned rather than wound so that
            joins never cancel, honouring the `d` dash pattern and phase;
+           tiling patterns (`PatternType 1`, coloured) are painted by
+           extracting the pattern's content stream into an RGB tile and
+           sampling it in device space (the test pattern matches
+           Ghostscript's render, with the tile phase possibly a pixel off);
            Type3 text is rendered by extracting each glyph's CharProc stream
            and painting it through the same path machinery; text in an
            embedded TrueType font is rendered from its glyf outlines

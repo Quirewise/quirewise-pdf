@@ -230,6 +230,7 @@ if(BUILD_TESTING)
         QW_PDF_TYPE3_TWO="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/type3-two.pdf"
         QW_PDF_TTF_TEXT="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/ttf-text.pdf"
         QW_PDF_CFF_TEXT="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cff-text.pdf"
+        QW_PDF_TILING_PATTERN="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tiling-pattern.pdf"
         QW_PDF_IMAGE_CHAIN="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/image-chain-a85-dct.pdf"
         QW_PDF_IMAGE_RGB16="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/image-raw-rgb16.pdf"
         QW_PDF_IMAGE_INDEXED8="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/image-indexed8.pdf"

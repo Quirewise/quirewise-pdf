@@ -106,6 +106,10 @@ typedef struct QwPdfGState {
     double clip_y0;
     double clip_x1;
     double clip_y1;
+    const uint8_t *pattern_tiles; /* RGB tiles, one per pattern colour */
+    uint32_t pattern_width;
+    uint32_t pattern_height;
+    int pattern_count;
 } QwPdfGState;
 
 typedef struct QwPdfPathState {
@@ -3305,6 +3309,26 @@ static void qw_pdf_paint_shape2(QwPdfExtractor *extractor,
             double base = 255.0;
             double fill_value =
                 (double)((fill_colour >> (16u - channel * 8u)) & 0xFFu);
+            if (extractor->state.pattern_tiles != NULL &&
+                extractor->state.pattern_width > 0u &&
+                extractor->state.pattern_height > 0u) {
+                long tw = (long)extractor->state.pattern_width;
+                long th = (long)extractor->state.pattern_height;
+                long px = (long)(min_x + (double)(pixel % width));
+                long py = (long)(max_y - 1.0 - (double)(pixel / width));
+                long tx = px % tw;
+                long ty = py % th;
+                if (tx < 0) {
+                    tx += tw;
+                }
+                if (ty < 0) {
+                    ty += th;
+                }
+                /* The tile is stored top-down while device y grows upwards. */
+                ty = th - 1 - ty;
+                fill_value = (double)extractor->state.pattern_tiles[
+                    ((size_t)ty * (size_t)tw + (size_t)tx) * 3u + channel];
+            }
             double stroke_value =
                 (double)((stroke_colour >> (16u - channel * 8u)) & 0xFFu);
             double fill_alpha_f = (double)fill_alpha / 255.0;
@@ -3348,6 +3372,136 @@ static void qw_pdf_paint_shape2(QwPdfExtractor *extractor,
 }
 
 /* Rasterises the current path with the current fill colour. */
+static void qw_pdf_load_pattern_tile(QwPdfExtractor *extractor,
+                                     const char *name);
+/* Renders a tiling pattern's content into one RGB tile by extracting the
+ * pattern page and compositing its image runs (the painter emits one run per
+ * fill, so the tile must merge them). */
+static void qw_pdf_load_pattern_tile(QwPdfExtractor *extractor,
+                                     const char *name) {
+    QwPdfDocument *document = extractor->document;
+    QwPdfObj *patterns;
+    QwPdfObj *pattern;
+    QwPdfObj *bbox;
+    QwBuffer stream_data;
+    QwError error;
+    double width;
+    double height;
+    QwPdfPage pattern_page;
+    QwPdfPageText text;
+    uint8_t *tile;
+    uint32_t tile_width;
+    uint32_t tile_height;
+    size_t run_index;
+    int painted = 0;
+
+    extractor->state.pattern_tiles = NULL;
+    extractor->state.pattern_count = 0;
+    if (name == NULL || extractor->resources == NULL) {
+        return;
+    }
+    patterns = qw_pdf_resolve(
+        document, qw_pdf_dict_get(document, extractor->resources, "Pattern"));
+    if (patterns == NULL) {
+        return;
+    }
+    pattern = qw_pdf_resolve(document,
+                             qw_pdf_dict_get(document, patterns, name));
+    if (pattern == NULL || pattern->kind != QW_PDF_STREAM) {
+        return;
+    }
+    if (qw_pdf_obj_number(document,
+                          qw_pdf_dict_get(document, pattern, "PatternType"),
+                          0.0) != 1.0) {
+        return;
+    }
+    bbox = qw_pdf_dict_get(document, pattern, "BBox");
+    if (bbox == NULL || bbox->kind != QW_PDF_ARRAY ||
+        bbox->value.array.count < 4u) {
+        return;
+    }
+    width = qw_pdf_obj_number(document, qw_pdf_array_get(document, bbox, 2),
+                              0.0) -
+            qw_pdf_obj_number(document, qw_pdf_array_get(document, bbox, 0),
+                              0.0);
+    height = qw_pdf_obj_number(document, qw_pdf_array_get(document, bbox, 3),
+                               0.0) -
+             qw_pdf_obj_number(document, qw_pdf_array_get(document, bbox, 1),
+                               0.0);
+    if (width < 1.0) {
+        width = 1.0;
+    }
+    if (height < 1.0) {
+        height = 1.0;
+    }
+    if (width > 512.0) {
+        width = 512.0;
+    }
+    if (height > 512.0) {
+        height = 512.0;
+    }
+    tile_width = (uint32_t)width;
+    tile_height = (uint32_t)height;
+    tile = (uint8_t *)qw_arena_alloc(extractor->arena,
+                                     (size_t)tile_width * tile_height * 3u, 1);
+    if (tile == NULL) {
+        return;
+    }
+    memset(tile, 255, (size_t)tile_width * tile_height * 3u);
+    qw_buffer_init(&stream_data);
+    qw_error_clear(&error);
+    if (qw_pdf_stream_decode(document, pattern, &stream_data, &error) !=
+            QW_STATUS_OK ||
+        stream_data.size == 0u) {
+        qw_buffer_free(&stream_data);
+        return;
+    }
+    memset(&pattern_page, 0, sizeof(pattern_page));
+    pattern_page.media_x1 = width;
+    pattern_page.media_y1 = height;
+    pattern_page.content = stream_data;
+    memset(&text, 0, sizeof(text));
+    if (qw_pdf_extract_text(document, &pattern_page, extractor->arena, &text,
+                            NULL) == QW_STATUS_OK) {
+        for (run_index = 0u; run_index < text.run_count; ++run_index) {
+            const QwPdfTextRun *run = &text.runs[run_index];
+            uint8_t *pixels = NULL;
+            uint32_t pixel_width = 0u;
+            uint32_t pixel_height = 0u;
+            uint32_t x;
+            uint32_t y;
+            if (!run->is_image || run->image_data == NULL ||
+                run->image_media_type == NULL ||
+                strcmp(run->image_media_type, "image/png") != 0) {
+                continue;
+            }
+            if (!qwbase_png_decode_rgb8(run->image_data, run->image_size,
+                                        &pixels, &pixel_width, &pixel_height)) {
+                continue;
+            }
+            for (y = 0u; y < pixel_height && y < tile_height; ++y) {
+                for (x = 0u; x < pixel_width && x < tile_width; ++x) {
+                    size_t target =
+                        ((size_t)y * tile_width + x) * 3u;
+                    size_t source = ((size_t)y * pixel_width + x) * 3u;
+                    tile[target] = pixels[source];
+                    tile[target + 1u] = pixels[source + 1u];
+                    tile[target + 2u] = pixels[source + 2u];
+                }
+            }
+            painted = 1;
+        }
+    }
+    qw_buffer_free(&stream_data);
+    if (painted) {
+        extractor->state.pattern_tiles = tile;
+        extractor->state.pattern_width = tile_width;
+        extractor->state.pattern_height = tile_height;
+        extractor->state.pattern_count = 1;
+    }
+}
+
+
 static void qw_pdf_fill_path(QwPdfExtractor *extractor, int even_odd) {
     QwPdfPathState *path = &extractor->path;
     QwPdfPoint points[8192];
@@ -4638,7 +4792,18 @@ static void qw_pdf_execute(QwPdfExtractor *extractor, const char *operator_name,
         qw_pdf_show_image(extractor, operands[count - 1].name);
         return;
     }
+    if ((strcmp(operator_name, "scn") == 0 ||
+         strcmp(operator_name, "SCN") == 0) &&
+        count >= 1) {
+        if (operands[count - 1].kind == 1) {
+            qw_pdf_load_pattern_tile(extractor, operands[count - 1].name);
+        } else {
+            extractor->state.pattern_tiles = NULL;
+        }
+        return;
+    }
     if (strcmp(operator_name, "g") == 0 && count >= 1) {
+        extractor->state.pattern_tiles = NULL;
         state->fill[0] = operands[count - 1].number;
         state->fill_components = 1;
         return;
