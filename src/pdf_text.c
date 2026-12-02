@@ -10,7 +10,6 @@
 
 #include "pdf_glyph.h"
 #include "pdf_cff_glyph.h"
-#include <stdio.h>
 #include "quirewise/base/png.h"
 #include "quirewise/core/flate.h"
 #include "pdf_encoding.h"
@@ -4191,8 +4190,16 @@ static void qw_pdf_show_image_stream(QwPdfExtractor *extractor,
         if (run.image_media_type != NULL && run.image_data == NULL) {
             if (filter_count <= 1u) {
                 if (raw != NULL && raw_size > 0u) {
-                    run.image_data = raw;
-                    run.image_size = raw_size;
+                    /* `raw` points into the decoded content buffer, which is
+                     * released once the page has been parsed: copy the payload
+                     * so the image block keeps valid bytes. */
+                    uint8_t *copy = (uint8_t *)qw_arena_alloc(
+                        extractor->arena, raw_size, 1);
+                    if (copy != NULL) {
+                        memcpy(copy, raw, raw_size);
+                        run.image_data = copy;
+                        run.image_size = raw_size;
+                    }
                 }
             } else {
                 /* Strip wrappers in front of the image codec, e.g.
@@ -5218,11 +5225,6 @@ if (lexer->data[lexer->position] == '[') {
         }
         search++;
     }
-    fprintf(stderr,
-            "inline: pos=%zu start=%zu end=%zu size=%zu first=%02X %02X\n",
-            lexer->position, start, end, end - start,
-            end > start ? lexer->data[start] : 0u,
-            end > start + 1u ? lexer->data[start + 1u] : 0u);
     lexer->position = end + 2u < lexer->size ? end + 2u : lexer->size;
     if (bad || entry == 0u || end <= start) return;
     image = qw_pdf_new_obj(extractor->arena, QW_PDF_STREAM);
