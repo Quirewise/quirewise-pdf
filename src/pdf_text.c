@@ -10,6 +10,7 @@
 
 #include "pdf_glyph.h"
 #include "pdf_cff_glyph.h"
+#include <stdio.h>
 #include "quirewise/base/png.h"
 #include "quirewise/core/flate.h"
 #include "pdf_encoding.h"
@@ -5217,6 +5218,11 @@ if (lexer->data[lexer->position] == '[') {
         }
         search++;
     }
+    fprintf(stderr,
+            "inline: pos=%zu start=%zu end=%zu size=%zu first=%02X %02X\n",
+            lexer->position, start, end, end - start,
+            end > start ? lexer->data[start] : 0u,
+            end > start + 1u ? lexer->data[start + 1u] : 0u);
     lexer->position = end + 2u < lexer->size ? end + 2u : lexer->size;
     if (bad || entry == 0u || end <= start) return;
     image = qw_pdf_new_obj(extractor->arena, QW_PDF_STREAM);
