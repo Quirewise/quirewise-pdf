@@ -5,7 +5,7 @@
 
 #include "quirewise/core/flate.h"
 #include "quirewise/base/ccitt.h"
-#include "quirewise/base/jbig2.h"
+#include "quirewise/jbig2/jbig2.h"
 #include "quirewise/pdf/pdf.h"
 #include "font/pdf_font.h"
 #include "pdf_internal.h"
@@ -985,10 +985,10 @@ static int qw_pdfw_png_bilevel(QwArena *arena, const uint8_t *samples,
         }
     }
     if (allow_jbig2) {
-        size_t bound = qwbase_jbig2_encode_bound(width, height);
+        size_t bound = qwjbig2_encode_bound(width, height);
         jbig2 = (uint8_t *)qw_arena_alloc(arena, bound, 1);
         if (jbig2 != NULL &&
-            qwbase_jbig2_encode(packed, packed_size, width, height, jbig2,
+            qwjbig2_encode(packed, packed_size, width, height, jbig2,
                                 bound, &jbig2_size) &&
             jbig2_size != 0u && jbig2_size < ccitt_size) {
             out->data = jbig2;

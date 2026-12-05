@@ -3,7 +3,7 @@
 #include <string.h>
 
 #include "quirewise/base/ccitt.h"
-#include "quirewise/base/jbig2.h"
+#include "quirewise/jbig2/jbig2.h"
 #include "quirewise/base/jpeg.h"
 #include "quirewise/base/jp2.h"
 #include "quirewise/base/png_decode.h"
@@ -1613,7 +1613,7 @@ static void qw_pdf_decode_jbig2(QwPdfExtractor *extractor, QwPdfObj *image,
             input = combined;
             input_size = globals_size + raw_size;
         }
-        if (!qwbase_jbig2_decode(input, input_size, (uint32_t)width,
+        if (!qwjbig2_decode(input, input_size, (uint32_t)width,
                                  (uint32_t)height, bits, bits_size, NULL,
                                  NULL)) {
             if (extractor->report != NULL) {

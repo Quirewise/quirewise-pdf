@@ -6,7 +6,7 @@
 #include <string.h>
 
 #include "quirewise/base/compression.h"
-#include "quirewise/base/jbig2.h"
+#include "quirewise/jbig2/jbig2.h"
 #include "quirewise/pdf/pdf.h"
 #include "pdf_internal.h"
 
@@ -118,14 +118,14 @@ static void test_pdf_jbig2_roundtrip(void) {
             }
         }
     }
-    check(qwbase_jbig2_encode(bits, sizeof(bits), W, H, jb2, sizeof(jb2),
+    check(qwjbig2_encode(bits, sizeof(bits), W, H, jb2, sizeof(jb2),
                               &jb2_size) == 1,
           "fixture jbig2 encode");
     check(jb2_size > 0u && jb2_size < sizeof(jb2), "fixture jbig2 size");
     {
         unsigned char check_bits[sizeof(bits)];
         memset(check_bits, 0, sizeof(check_bits));
-        check(qwbase_jbig2_decode(jb2, jb2_size, W, H, check_bits,
+        check(qwjbig2_decode(jb2, jb2_size, W, H, check_bits,
                                   sizeof(check_bits), NULL, NULL) == 1,
               "fixture jbig2 decodes");
         check(memcmp(bits, check_bits, sizeof(bits)) == 0,

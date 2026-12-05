@@ -27,6 +27,15 @@ if(NOT TARGET Quirewise::Core)
         find_package(QuirewiseCore CONFIG REQUIRED)
     endif()
 endif()
+# JBIG2 image streams are decoded and written by the standalone
+# quirewise-jbig2 package (a sibling codec repository).
+if(NOT TARGET Quirewise::Jbig2)
+    if(QUIREWISE_JBIG2_SOURCE_DIR)
+        add_subdirectory("${QUIREWISE_JBIG2_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/quirewise-jbig2")
+    else()
+        find_package(QuirewiseJbig2 CONFIG REQUIRED)
+    endif()
+endif()
 
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 set(_qw_font_data "${CMAKE_CURRENT_BINARY_DIR}/font_data.c")
@@ -91,7 +100,8 @@ target_include_directories(quirewise_pdf
         )
 target_link_libraries(quirewise_pdf
     PUBLIC Quirewise::Core
-    PRIVATE $<BUILD_INTERFACE:Quirewise::Base>)
+    PRIVATE $<BUILD_INTERFACE:Quirewise::Base>
+    PRIVATE Quirewise::Jbig2)
 if(NOT WIN32 AND NOT MSVC)
     # The rasteriser uses pow/sqrt from libm; static archives do not link it.
     target_link_libraries(quirewise_pdf INTERFACE m)
@@ -305,11 +315,11 @@ if(BUILD_TESTING)
     target_compile_features(quirewise_pdf_jbig2_test PRIVATE c_std_11)
     target_include_directories(quirewise_pdf_jbig2_test PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_link_libraries(quirewise_pdf_jbig2_test PRIVATE Quirewise::Pdf Quirewise::Base)
+    target_link_libraries(quirewise_pdf_jbig2_test PRIVATE Quirewise::Pdf Quirewise::Base Quirewise::Jbig2)
     target_compile_definitions(quirewise_pdf_jbig2_test PRIVATE
-        QW_PDF_JBIG2_SYMBOL="${CMAKE_CURRENT_SOURCE_DIR}/../quirewise-base/tests/data/jbig2/symbol-dict.jb2"
-        QW_PDF_JBIG2_SYMBOL_PBM="${CMAKE_CURRENT_SOURCE_DIR}/../quirewise-base/tests/data/jbig2/symbol-dict.pbm"
-        QW_PDF_JBIG2_BENCH="${CMAKE_CURRENT_SOURCE_DIR}/../quirewise-base/tests/data/jbig2/bench-baseline.jb2")
+        QW_PDF_JBIG2_SYMBOL="${CMAKE_CURRENT_SOURCE_DIR}/../quirewise-jbig2/tests/data/jbig2/symbol-dict.jb2"
+        QW_PDF_JBIG2_SYMBOL_PBM="${CMAKE_CURRENT_SOURCE_DIR}/../quirewise-jbig2/tests/data/jbig2/symbol-dict.pbm"
+        QW_PDF_JBIG2_BENCH="${CMAKE_CURRENT_SOURCE_DIR}/../quirewise-jbig2/tests/data/jbig2/bench-baseline.jb2")
     add_test(NAME quirewise_pdf_jbig2 COMMAND quirewise_pdf_jbig2_test)
 endif()
 
