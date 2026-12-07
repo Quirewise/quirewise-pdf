@@ -44,6 +44,14 @@ if(NOT TARGET Quirewise::Ccitt)
         find_package(QuirewiseCcitt CONFIG REQUIRED)
     endif()
 endif()
+# DCTDecode images are decoded by the standalone JPEG package.
+if(NOT TARGET Quirewise::Jpeg)
+    if(QUIREWISE_JPEG_SOURCE_DIR)
+        add_subdirectory("${QUIREWISE_JPEG_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/quirewise-jpeg")
+    else()
+        find_package(QuirewiseJpeg CONFIG REQUIRED)
+    endif()
+endif()
 
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 set(_qw_font_data "${CMAKE_CURRENT_BINARY_DIR}/font_data.c")
@@ -110,7 +118,8 @@ target_link_libraries(quirewise_pdf
     PUBLIC Quirewise::Core
     PRIVATE $<BUILD_INTERFACE:Quirewise::Base>
     PRIVATE Quirewise::Jbig2
-    PRIVATE Quirewise::Ccitt)
+    PRIVATE Quirewise::Ccitt
+    PRIVATE Quirewise::Jpeg)
 if(NOT WIN32 AND NOT MSVC)
     # The rasteriser uses pow/sqrt from libm; static archives do not link it.
     target_link_libraries(quirewise_pdf INTERFACE m)

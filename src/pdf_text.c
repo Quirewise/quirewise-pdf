@@ -4,7 +4,7 @@
 
 #include "quirewise/ccitt/ccitt.h"
 #include "quirewise/jbig2/jbig2.h"
-#include "quirewise/base/jpeg.h"
+#include "quirewise/jpeg/jpeg.h"
 #include "quirewise/base/jp2.h"
 #include "quirewise/base/png_decode.h"
 
@@ -2268,7 +2268,7 @@ static void qw_pdf_composite_smask(QwPdfDocument *document,
                     mask_raw = qw_pdf_stream_raw(document, smask,
                                                  &mask_raw_size);
                     if (mask_raw != NULL && mask_raw_size > 0u &&
-                        qwbase_jpeg_decode_rgb8(mask_raw, mask_raw_size,
+                        qwjpeg_decode_rgb8(mask_raw, mask_raw_size,
                                                 &mask_rgb, &mask_width,
                                                 &mask_height) &&
                         mask_width == (uint32_t)width &&
@@ -4241,7 +4241,7 @@ static void qw_pdf_show_image_stream(QwPdfExtractor *extractor,
                 uint8_t *jpeg_rgb = NULL;
                 uint32_t jpeg_width = 0u;
                 uint32_t jpeg_height = 0u;
-                if (qwbase_jpeg_decode_rgb8(run.image_data, run.image_size,
+                if (qwjpeg_decode_rgb8(run.image_data, run.image_size,
                                             &jpeg_rgb, &jpeg_width,
                                             &jpeg_height)) {
                     if (dct_smask != NULL) {
