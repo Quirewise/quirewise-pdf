@@ -43,11 +43,16 @@ jobs:
               fi
               rm -rf "$dest"
             fi
-            if git clone --depth 1 "https://github.com/${OWNER}/$repo.git" "$dest"; then
-              return 0
-            fi
-            echo "warning: cannot clone $repo; continuing without it" >&2
-            rm -rf "$dest"
+            attempt=1
+            while [ "$attempt" -le 3 ]; do
+              if git clone --depth 1 "https://github.com/${OWNER}/$repo.git" "$dest"; then
+                return 0
+              fi
+              rm -rf "$dest"
+              attempt=$((attempt + 1))
+              sleep $((attempt * 5))
+            done
+            echo "warning: cannot clone $repo; public CI will skip it" >&2
             return 0
           }
           for repo in quirewise-core quirewise-base quirewise-jbig2 quirewise-ccitt quirewise-jpeg quirewise-txt quirewise-pdf quirewise-office quirewise-ebook quirewise-image quirewise-page quirewise-pdg quirewise-archive quirewise-data quirewise-vector quirewise-media quirewise-xps quirewise-cli quirewise-conformance; do
