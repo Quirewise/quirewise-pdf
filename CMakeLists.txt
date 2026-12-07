@@ -36,6 +36,14 @@ if(NOT TARGET Quirewise::Jbig2)
         find_package(QuirewiseJbig2 CONFIG REQUIRED)
     endif()
 endif()
+# Fax (CCITT Group 3/4) streams come from the standalone package too.
+if(NOT TARGET Quirewise::Ccitt)
+    if(QUIREWISE_CCITT_SOURCE_DIR)
+        add_subdirectory("${QUIREWISE_CCITT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/quirewise-ccitt")
+    else()
+        find_package(QuirewiseCcitt CONFIG REQUIRED)
+    endif()
+endif()
 
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 set(_qw_font_data "${CMAKE_CURRENT_BINARY_DIR}/font_data.c")
@@ -101,7 +109,8 @@ target_include_directories(quirewise_pdf
 target_link_libraries(quirewise_pdf
     PUBLIC Quirewise::Core
     PRIVATE $<BUILD_INTERFACE:Quirewise::Base>
-    PRIVATE Quirewise::Jbig2)
+    PRIVATE Quirewise::Jbig2
+    PRIVATE Quirewise::Ccitt)
 if(NOT WIN32 AND NOT MSVC)
     # The rasteriser uses pow/sqrt from libm; static archives do not link it.
     target_link_libraries(quirewise_pdf INTERFACE m)
@@ -309,7 +318,7 @@ if(BUILD_TESTING)
     target_compile_features(quirewise_pdf_ccitt_test PRIVATE c_std_11)
     target_include_directories(quirewise_pdf_ccitt_test PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_link_libraries(quirewise_pdf_ccitt_test PRIVATE Quirewise::Pdf Quirewise::Base)
+    target_link_libraries(quirewise_pdf_ccitt_test PRIVATE Quirewise::Pdf Quirewise::Base Quirewise::Ccitt)
     add_test(NAME quirewise_pdf_ccitt COMMAND quirewise_pdf_ccitt_test)
     add_executable(quirewise_pdf_jbig2_test tests/pdf_jbig2_test.c)
     target_compile_features(quirewise_pdf_jbig2_test PRIVATE c_std_11)

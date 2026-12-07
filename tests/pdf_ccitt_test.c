@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "quirewise/base/ccitt.h"
+#include "quirewise/ccitt/ccitt.h"
 #include "quirewise/base/compression.h"
 #include "quirewise/base/png.h"
 #include "quirewise/pdf/pdf.h"
@@ -186,13 +186,13 @@ static void test_pdf_ccitt_roundtrip(void) {
             }
         }
     }
-    check(qwbase_ccitt_g4_encode(bits, sizeof(bits), W, H, g4, sizeof(g4),
+    check(qwccitt_g4_encode(bits, sizeof(bits), W, H, g4, sizeof(g4),
                                  &g4_size) == 1,
           "fixture g4 encode");
     {
         unsigned char check_bits[sizeof(bits)];
         memset(check_bits, 0, sizeof(check_bits));
-        check(qwbase_ccitt_g4_decode(g4, g4_size, W, H, check_bits,
+        check(qwccitt_g4_decode(g4, g4_size, W, H, check_bits,
                                      sizeof(check_bits)) == 1,
               "fixture g4 decodes");
         check(memcmp(bits, check_bits, sizeof(bits)) == 0,

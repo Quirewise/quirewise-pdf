@@ -2,7 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "quirewise/base/ccitt.h"
+#include "quirewise/ccitt/ccitt.h"
 #include "quirewise/jbig2/jbig2.h"
 #include "quirewise/base/jpeg.h"
 #include "quirewise/base/jp2.h"
@@ -1536,10 +1536,10 @@ static void qw_pdf_decode_jbig2(QwPdfExtractor *extractor, QwPdfObj *image,
     if (width == 0u || height == 0u || width > 262144u || height > 262144u) {
         return;
     }
-    if (height > SIZE_MAX / qwbase_ccitt_row_bytes((uint32_t)width)) {
+    if (height > SIZE_MAX / qwccitt_row_bytes((uint32_t)width)) {
         return;
     }
-    stride = qwbase_ccitt_row_bytes((uint32_t)width);
+    stride = qwccitt_row_bytes((uint32_t)width);
     bits_size = stride * height;
     if (extractor->arena == NULL || bits_size > document->limits.max_memory ||
         width > SIZE_MAX / height) {
@@ -1706,10 +1706,10 @@ static void qw_pdf_decode_ccitt(QwPdfExtractor *extractor, QwPdfObj *image,
     }
     width = (size_t)columns;
     height = (size_t)rows;
-    if (height > SIZE_MAX / qwbase_ccitt_row_bytes((uint32_t)width)) {
+    if (height > SIZE_MAX / qwccitt_row_bytes((uint32_t)width)) {
         return;
     }
-    stride = qwbase_ccitt_row_bytes((uint32_t)width);
+    stride = qwccitt_row_bytes((uint32_t)width);
     bits_size = stride * height;
     if (extractor->arena == NULL ||
         bits_size > document->limits.max_memory ||
@@ -1725,7 +1725,7 @@ static void qw_pdf_decode_ccitt(QwPdfExtractor *extractor, QwPdfObj *image,
         return;
     }
     if (k < 0) {
-        if (!qwbase_ccitt_g4_decode(raw, raw_size, (uint32_t)width,
+        if (!qwccitt_g4_decode(raw, raw_size, (uint32_t)width,
                                     (uint32_t)height, bits, bits_size)) {
             if (extractor->report != NULL) {
                 qw_report_add_warning(
@@ -1736,7 +1736,7 @@ static void qw_pdf_decode_ccitt(QwPdfExtractor *extractor, QwPdfObj *image,
             return;
         }
     } else if (k > 0 &&
-               !qwbase_ccitt_g3_2d_decode(raw, raw_size, (uint32_t)width,
+               !qwccitt_g3_2d_decode(raw, raw_size, (uint32_t)width,
                                           (uint32_t)height, bits,
                                           bits_size)) {
         if (extractor->report != NULL) {
@@ -1747,7 +1747,7 @@ static void qw_pdf_decode_ccitt(QwPdfExtractor *extractor, QwPdfObj *image,
         }
         return;
     } else if (k == 0 &&
-               !qwbase_ccitt_g3_1d_decode(raw, raw_size, (uint32_t)width,
+               !qwccitt_g3_1d_decode(raw, raw_size, (uint32_t)width,
                                           (uint32_t)height, bits,
                                           bits_size)) {
         if (extractor->report != NULL) {

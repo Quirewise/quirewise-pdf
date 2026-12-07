@@ -4,7 +4,7 @@
 #include <string.h>
 
 #include "quirewise/core/flate.h"
-#include "quirewise/base/ccitt.h"
+#include "quirewise/ccitt/ccitt.h"
 #include "quirewise/jbig2/jbig2.h"
 #include "quirewise/pdf/pdf.h"
 #include "font/pdf_font.h"
@@ -930,7 +930,7 @@ static int qw_pdfw_png_bilevel(QwArena *arena, const uint8_t *samples,
                                unsigned height, int allow_jbig2,
                                QwPdfWImage *out) {
     size_t pixels = (size_t)width * (size_t)height;
-    size_t stride = qwbase_ccitt_row_bytes(width);
+    size_t stride = qwccitt_row_bytes(width);
     size_t packed_size = stride * (size_t)height;
     uint8_t *packed;
     uint8_t *ccitt = NULL;
@@ -972,13 +972,13 @@ static int qw_pdfw_png_bilevel(QwArena *arena, const uint8_t *samples,
         }
     }
     {
-        size_t bound = qwbase_ccitt_g4_bound(width, height);
+        size_t bound = qwccitt_g4_bound(width, height);
         if (bound == 0u) {
             return 0;
         }
         ccitt = (uint8_t *)qw_arena_alloc(arena, bound, 1);
         if (ccitt == NULL ||
-            !qwbase_ccitt_g4_encode(packed, packed_size, width, height, ccitt,
+            !qwccitt_g4_encode(packed, packed_size, width, height, ccitt,
                                     bound, &ccitt_size) ||
             ccitt_size == 0u) {
             return 0;
