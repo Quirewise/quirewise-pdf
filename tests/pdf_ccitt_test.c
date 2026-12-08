@@ -60,7 +60,7 @@ static void test_png_encoder(void) {
                     if (raw != NULL) {
                         check(qwdeflate_inflate_zlib(
                                   png + position + 8u, length, raw,
-                                  ((size_t)W + 1u) * (size_t)H) == 1,
+                                  ((size_t)W + 1u) * (size_t)H) == QW_STATUS_OK,
                               "idat inflates");
                         {
                             size_t row;
@@ -246,7 +246,7 @@ static void test_pdf_ccitt_roundtrip(void) {
                                 qwdeflate_inflate_zlib(
                                     text.runs[0].image_data + position + 8u,
                                     length, raw,
-                                    ((size_t)W + 1u) * (size_t)H) == 1) {
+                                    ((size_t)W + 1u) * (size_t)H) == QW_STATUS_OK) {
                                 int rows_ok = 1;
                                 for (y = 0; y < H; y++) {
                                     if (memcmp(raw + (size_t)y * (W + 1u) + 1u,

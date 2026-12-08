@@ -179,7 +179,7 @@ static void test_pdf_jbig2_roundtrip(void) {
                                 qwdeflate_inflate_zlib(
                                     text.runs[0].image_data + position + 8u,
                                     length, raw,
-                                    ((size_t)W + 1u) * (size_t)H) == 1) {
+                                    ((size_t)W + 1u) * (size_t)H) == QW_STATUS_OK) {
                                 int rows_ok = 1;
                                 for (y = 0; y < H; y++) {
                                     if (memcmp(raw + (size_t)y * (W + 1u) + 1u,
@@ -315,7 +315,7 @@ static void test_pdf_symbol_dictionary(void) {
                             qwdeflate_inflate_zlib(
                                 text.runs[0].image_data + position + 8u,
                                 length, raw, ((size_t)W + 1u) * (size_t)H) ==
-                                1) {
+                                QW_STATUS_OK) {
                             int rows_ok = 1;
                             uint32_t y;
                             for (y = 0; y < H; y++) {
@@ -414,7 +414,7 @@ static void test_pdf_jbig2_default_polarity(void) {
                                 qwdeflate_inflate_zlib(
                                     text.runs[0].image_data + position + 8u,
                                     length, raw,
-                                    ((size_t)W + 1u) * (size_t)H) == 1) {
+                                    ((size_t)W + 1u) * (size_t)H) == QW_STATUS_OK) {
                                 size_t black = 0u;
                                 size_t y;
                                 for (y = 0; y < H; y++) {
