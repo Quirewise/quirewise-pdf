@@ -64,6 +64,7 @@ jobs:
           cmake -S "workspace/libraries/quirewise-pdf" -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DQUIREWISE_CORE_SOURCE_DIR="$PWD/workspace/libraries/quirewise-core" \
+            -DQUIREWISE_BZIP2_SOURCE_DIR="$PWD/workspace/libraries/quirewise-bzip2" \
             -DQUIREWISE_TYPES_SOURCE_DIR="$PWD/workspace/libraries/quirewise-types" \
             -DQUIREWISE_BASE_SOURCE_DIR="$PWD/workspace/libraries/quirewise-base" \
             -DQUIREWISE_DEFLATE_SOURCE_DIR="$PWD/workspace/libraries/quirewise-deflate" \
