@@ -1612,9 +1612,9 @@ static void qw_pdf_decode_jbig2(QwPdfExtractor *extractor, QwPdfObj *image,
             input = combined;
             input_size = globals_size + raw_size;
         }
-        if (!qwjbig2_decode(input, input_size, (uint32_t)width,
+        if (qwjbig2_decode(input, input_size, (uint32_t)width,
                                  (uint32_t)height, bits, bits_size, NULL,
-                                 NULL)) {
+                                 NULL) != QW_STATUS_OK) {
             if (extractor->report != NULL) {
                 qw_report_add_warning(
                     extractor->report, "pdf/image_jbig2_unsupported",
@@ -1724,8 +1724,8 @@ static void qw_pdf_decode_ccitt(QwPdfExtractor *extractor, QwPdfObj *image,
         return;
     }
     if (k < 0) {
-        if (!qwccitt_g4_decode(raw, raw_size, (uint32_t)width,
-                                    (uint32_t)height, bits, bits_size)) {
+        if (qwccitt_g4_decode(raw, raw_size, (uint32_t)width,
+                                    (uint32_t)height, bits, bits_size) != QW_STATUS_OK) {
             if (extractor->report != NULL) {
                 qw_report_add_warning(
                     extractor->report, "pdf/image_ccitt_damaged",
@@ -1735,9 +1735,9 @@ static void qw_pdf_decode_ccitt(QwPdfExtractor *extractor, QwPdfObj *image,
             return;
         }
     } else if (k > 0 &&
-               !qwccitt_g3_2d_decode(raw, raw_size, (uint32_t)width,
+               qwccitt_g3_2d_decode(raw, raw_size, (uint32_t)width,
                                           (uint32_t)height, bits,
-                                          bits_size)) {
+                                          bits_size) != QW_STATUS_OK) {
         if (extractor->report != NULL) {
             qw_report_add_warning(
                 extractor->report, "pdf/image_ccitt_damaged",
@@ -1746,9 +1746,9 @@ static void qw_pdf_decode_ccitt(QwPdfExtractor *extractor, QwPdfObj *image,
         }
         return;
     } else if (k == 0 &&
-               !qwccitt_g3_1d_decode(raw, raw_size, (uint32_t)width,
+               qwccitt_g3_1d_decode(raw, raw_size, (uint32_t)width,
                                           (uint32_t)height, bits,
-                                          bits_size)) {
+                                          bits_size) != QW_STATUS_OK) {
         if (extractor->report != NULL) {
             qw_report_add_warning(
                 extractor->report, "pdf/image_ccitt_damaged",

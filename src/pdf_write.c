@@ -978,8 +978,8 @@ static int qw_pdfw_png_bilevel(QwArena *arena, const uint8_t *samples,
         }
         ccitt = (uint8_t *)qw_arena_alloc(arena, bound, 1);
         if (ccitt == NULL ||
-            !qwccitt_g4_encode(packed, packed_size, width, height, ccitt,
-                                    bound, &ccitt_size) ||
+            qwccitt_g4_encode(packed, packed_size, width, height, ccitt,
+                                    bound, &ccitt_size) != QW_STATUS_OK ||
             ccitt_size == 0u) {
             return 0;
         }
@@ -989,7 +989,7 @@ static int qw_pdfw_png_bilevel(QwArena *arena, const uint8_t *samples,
         jbig2 = (uint8_t *)qw_arena_alloc(arena, bound, 1);
         if (jbig2 != NULL &&
             qwjbig2_encode(packed, packed_size, width, height, jbig2,
-                                bound, &jbig2_size) &&
+                           bound, &jbig2_size) == QW_STATUS_OK &&
             jbig2_size != 0u && jbig2_size < ccitt_size) {
             out->data = jbig2;
             out->size = jbig2_size;

@@ -119,14 +119,14 @@ static void test_pdf_jbig2_roundtrip(void) {
         }
     }
     check(qwjbig2_encode(bits, sizeof(bits), W, H, jb2, sizeof(jb2),
-                              &jb2_size) == 1,
+                              &jb2_size) == QW_STATUS_OK,
           "fixture jbig2 encode");
     check(jb2_size > 0u && jb2_size < sizeof(jb2), "fixture jbig2 size");
     {
         unsigned char check_bits[sizeof(bits)];
         memset(check_bits, 0, sizeof(check_bits));
         check(qwjbig2_decode(jb2, jb2_size, W, H, check_bits,
-                                  sizeof(check_bits), NULL, NULL) == 1,
+                                  sizeof(check_bits), NULL, NULL) == QW_STATUS_OK,
               "fixture jbig2 decodes");
         check(memcmp(bits, check_bits, sizeof(bits)) == 0,
               "fixture jbig2 round-trips");
