@@ -5,7 +5,7 @@
 #include "quirewise/ccitt/ccitt.h"
 #include "quirewise/jbig2/jbig2.h"
 #include "quirewise/jpeg/jpeg.h"
-#include "quirewise/base/jp2.h"
+#include "quirewise/jp2/jp2.h"
 
 #include "pdf_glyph.h"
 #include "pdf_cff_glyph.h"
@@ -4320,17 +4320,18 @@ static void qw_pdf_show_image_stream(QwPdfExtractor *extractor,
             }
             if (jpx_smask != NULL || jpx_decode != NULL || run.flip_x ||
                 run.flip_y) {
-                QwBasePageImage page;
+                QwJp2Image page;
                 memset(&page, 0, sizeof(page));
-                if (qwbase_jp2_decode_page(run.image_data, run.image_size,
-                                           &page) == QW_STATUS_OK &&
-                    page.kind == QW_PAGE_IMAGE_RGB24 && page.data != NULL &&
+                if (qwjp2_decode(run.image_data, run.image_size,
+                                 &page) &&
+                    page.channels == QWJP2_CHANNELS_RGB24 &&
+                    page.pixels != NULL &&
                     page.width > 0u && page.height > 0u) {
                     uint8_t *rgb = (uint8_t *)malloc(page.size);
                     if (rgb != NULL) {
                         size_t pixel;
                         size_t channel;
-                        memcpy(rgb, page.data, page.size);
+                        memcpy(rgb, page.pixels, page.size);
                         if (jpx_decode != NULL) {
                             double mapping[6];
                             for (channel = 0u; channel < 6u; ++channel) {
@@ -4392,7 +4393,7 @@ static void qw_pdf_show_image_stream(QwPdfExtractor *extractor,
                         free(rgb);
                     }
                 }
-                free((void *)page.data);
+                qwjp2_free(&page);
             }
         }
         if (run.image_media_type == NULL && run.image_data == NULL) {

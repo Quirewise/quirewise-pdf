@@ -60,6 +60,14 @@ if(NOT TARGET Quirewise::Png)
         find_package(QuirewisePng CONFIG REQUIRED)
     endif()
 endif()
+# JPX images decode through the standalone JPEG 2000 package.
+if(NOT TARGET Quirewise::Jp2)
+    if(QUIREWISE_JP2_SOURCE_DIR)
+        add_subdirectory("${QUIREWISE_JP2_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/quirewise-jp2")
+    else()
+        find_package(QuirewiseJp2 CONFIG REQUIRED)
+    endif()
+endif()
 
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 set(_qw_font_data "${CMAKE_CURRENT_BINARY_DIR}/font_data.c")
@@ -128,7 +136,8 @@ target_link_libraries(quirewise_pdf
     PRIVATE Quirewise::Jbig2
     PRIVATE Quirewise::Ccitt
     PRIVATE Quirewise::Jpeg
-    PRIVATE Quirewise::Png)
+    PRIVATE Quirewise::Png
+    PRIVATE Quirewise::Jp2)
 if(NOT WIN32 AND NOT MSVC)
     # The rasteriser uses pow/sqrt from libm; static archives do not link it.
     target_link_libraries(quirewise_pdf INTERFACE m)

@@ -55,7 +55,7 @@ jobs:
             echo "warning: cannot clone $repo; public CI will skip it" >&2
             return 0
           }
-          for repo in quirewise-core quirewise-base quirewise-deflate quirewise-png quirewise-jbig2 quirewise-ccitt quirewise-jpeg quirewise-txt quirewise-pdf quirewise-office quirewise-ebook quirewise-image quirewise-page quirewise-pdg quirewise-archive quirewise-data quirewise-vector quirewise-media quirewise-xps quirewise-cli quirewise-conformance; do
+          for repo in quirewise-core quirewise-base quirewise-jp2 quirewise-deflate quirewise-png quirewise-jbig2 quirewise-ccitt quirewise-jpeg quirewise-txt quirewise-pdf quirewise-office quirewise-ebook quirewise-image quirewise-page quirewise-pdg quirewise-archive quirewise-data quirewise-vector quirewise-media quirewise-xps quirewise-cli quirewise-conformance; do
             clone "$repo"
           done
 
@@ -67,6 +67,7 @@ jobs:
             -DQUIREWISE_BASE_SOURCE_DIR="$PWD/workspace/libraries/quirewise-base" \
             -DQUIREWISE_DEFLATE_SOURCE_DIR="$PWD/workspace/libraries/quirewise-deflate" \
             -DQUIREWISE_PNG_SOURCE_DIR="$PWD/workspace/libraries/quirewise-png" \
+            -DQUIREWISE_JP2_SOURCE_DIR="$PWD/workspace/libraries/quirewise-jp2" \
             -DQUIREWISE_JBIG2_SOURCE_DIR="$PWD/workspace/libraries/quirewise-jbig2" \
             -DQUIREWISE_CCITT_SOURCE_DIR="$PWD/workspace/libraries/quirewise-ccitt" \
             -DQUIREWISE_JPEG_SOURCE_DIR="$PWD/workspace/libraries/quirewise-jpeg" \
