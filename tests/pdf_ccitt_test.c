@@ -37,7 +37,7 @@ static void test_png_encoder(void) {
     for (index = 0; index < sizeof(pixels); index++) {
         pixels[index] = (index % 7u) < 3u ? 0u : 255u;
     }
-    check(qwpng_encode_gray8(pixels, W, H, png, bound, &png_size) == 1,
+    check(qwpng_encode_gray8(pixels, W, H, png, bound, &png_size) == QW_STATUS_OK,
           "png encode");
     check(png_size > 8u &&
               memcmp(png, "\x89PNG\r\n\x1a\n", 8u) == 0,
