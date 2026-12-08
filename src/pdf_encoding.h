@@ -17,7 +17,7 @@
 #include <stdint.h>
 
 #include "quirewise/core/base.h"
-#include "quirewise/core/status.h"
+#include "quirewise/types/status.h"
 
 typedef struct QwPdfEncoding QwPdfEncoding;
 typedef struct QwPdfCMap QwPdfCMap;
