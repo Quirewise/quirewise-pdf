@@ -6,11 +6,10 @@
 #include "quirewise/jbig2/jbig2.h"
 #include "quirewise/jpeg/jpeg.h"
 #include "quirewise/base/jp2.h"
-#include "quirewise/base/png_decode.h"
 
 #include "pdf_glyph.h"
 #include "pdf_cff_glyph.h"
-#include "quirewise/base/png.h"
+#include "quirewise/png/png.h"
 #include "quirewise/core/flate.h"
 #include "pdf_encoding.h"
 #include "pdf_internal.h"
@@ -1637,7 +1636,7 @@ static void qw_pdf_decode_jbig2(QwPdfExtractor *extractor, QwPdfObj *image,
             }
         }
     }
-    png_bound = qwbase_png_gray8_bound((uint32_t)width, (uint32_t)height);
+    png_bound = qwpng_gray8_bound((uint32_t)width, (uint32_t)height);
     if (png_bound == 0u || png_bound > document->limits.max_memory) {
         return;
     }
@@ -1645,7 +1644,7 @@ static void qw_pdf_decode_jbig2(QwPdfExtractor *extractor, QwPdfObj *image,
     if (png == NULL) {
         return;
     }
-    if (!qwbase_png_encode_gray8(pixels, (uint32_t)width, (uint32_t)height,
+    if (!qwpng_encode_gray8(pixels, (uint32_t)width, (uint32_t)height,
                                  png, png_bound, &png_size)) {
         return;
     }
@@ -1773,7 +1772,7 @@ static void qw_pdf_decode_ccitt(QwPdfExtractor *extractor, QwPdfObj *image,
             }
         }
     }
-    png_bound = qwbase_png_gray8_bound((uint32_t)width, (uint32_t)height);
+    png_bound = qwpng_gray8_bound((uint32_t)width, (uint32_t)height);
     if (png_bound == 0u || png_bound > document->limits.max_memory) {
         return;
     }
@@ -1781,7 +1780,7 @@ static void qw_pdf_decode_ccitt(QwPdfExtractor *extractor, QwPdfObj *image,
     if (png == NULL) {
         return;
     }
-    if (!qwbase_png_encode_gray8(pixels, (uint32_t)width, (uint32_t)height,
+    if (!qwpng_encode_gray8(pixels, (uint32_t)width, (uint32_t)height,
                                  png, png_bound, &png_size)) {
         return;
     }
@@ -2904,13 +2903,13 @@ static void qw_pdf_emit_raw_image(QwPdfExtractor *extractor, QwPdfObj *image,
         qw_pdf_mirror_rgb(rgb, width, height, run->flip_x,
                            run->flip_y);
         {
-            size_t png_bound = qwbase_png_rgb8_bound(run->image_width,
+            size_t png_bound = qwpng_rgb8_bound(run->image_width,
                                                      run->image_height);
             uint8_t *png =
                 (uint8_t *)qw_arena_alloc(extractor->arena, png_bound, 1);
             size_t png_size = 0u;
             if (png != NULL &&
-                qwbase_png_encode_rgb8(rgb, run->image_width,
+                qwpng_encode_rgb8(rgb, run->image_width,
                                        run->image_height, png, png_bound,
                                        &png_size)) {
                 run->image_media_type = "image/png";
@@ -3351,14 +3350,14 @@ static void qw_pdf_paint_shape2(QwPdfExtractor *extractor,
     run.image_width = (uint32_t)width;
     run.image_height = (uint32_t)height;
     {
-        size_t bound = qwbase_png_rgb8_bound((uint32_t)width,
+        size_t bound = qwpng_rgb8_bound((uint32_t)width,
                                              (uint32_t)height);
         uint8_t *png = bound != 0u
             ? (uint8_t *)qw_arena_alloc(extractor->arena, bound, 1)
             : NULL;
         size_t png_size = 0u;
         if (png != NULL &&
-            qwbase_png_encode_rgb8(rgb, (uint32_t)width, (uint32_t)height, png,
+            qwpng_encode_rgb8(rgb, (uint32_t)width, (uint32_t)height, png,
                                    bound, &png_size)) {
             run.image_media_type = "image/png";
             run.image_data = png;
@@ -3475,7 +3474,7 @@ static void qw_pdf_load_pattern_tile(QwPdfExtractor *extractor,
                 strcmp(run->image_media_type, "image/png") != 0) {
                 continue;
             }
-            if (!qwbase_png_decode_rgb8(run->image_data, run->image_size,
+            if (!qwpng_decode_rgb8(run->image_data, run->image_size,
                                         &pixels, &pixel_width, &pixel_height)) {
                 continue;
             }
@@ -3977,14 +3976,14 @@ static void qw_pdf_show_shading(QwPdfExtractor *extractor, const char *name) {
     run.image_width = (uint32_t)width;
     run.image_height = (uint32_t)height;
     {
-        size_t bound = qwbase_png_rgb8_bound((uint32_t)width,
+        size_t bound = qwpng_rgb8_bound((uint32_t)width,
                                              (uint32_t)height);
         uint8_t *png = bound != 0u
             ? (uint8_t *)qw_arena_alloc(extractor->arena, bound, 1)
             : NULL;
         size_t png_size = 0u;
         if (png != NULL &&
-            qwbase_png_encode_rgb8(rgb, (uint32_t)width, (uint32_t)height, png,
+            qwpng_encode_rgb8(rgb, (uint32_t)width, (uint32_t)height, png,
                                    bound, &png_size)) {
             run.image_media_type = "image/png";
             run.image_data = png;
@@ -4042,7 +4041,7 @@ static void qw_pdf_crop_image_run(QwPdfExtractor *extractor,
         clip_x1 >= run->bbox.x1 && clip_y1 >= run->bbox.y1) {
         return;
     }
-    if (!qwbase_png_decode_rgb8(run->image_data, run->image_size, &pixels,
+    if (!qwpng_decode_rgb8(run->image_data, run->image_size, &pixels,
                                 &width, &height)) {
         return;
     }
@@ -4075,13 +4074,13 @@ static void qw_pdf_crop_image_run(QwPdfExtractor *extractor,
                    (size_t)crop_width * 3u);
         }
         {
-            size_t bound = qwbase_png_rgb8_bound(crop_width, crop_height);
+            size_t bound = qwpng_rgb8_bound(crop_width, crop_height);
             uint8_t *png = bound != 0u
                 ? (uint8_t *)qw_arena_alloc(extractor->arena, bound, 1)
                 : NULL;
             size_t png_size = 0u;
             if (png != NULL &&
-                qwbase_png_encode_rgb8(cropped, crop_width, crop_height, png,
+                qwpng_encode_rgb8(cropped, crop_width, crop_height, png,
                                        bound, &png_size)) {
                 run->image_media_type = "image/png";
                 run->image_data = png;
@@ -4285,7 +4284,7 @@ static void qw_pdf_show_image_stream(QwPdfExtractor *extractor,
                                           run.flip_x, run.flip_y);
                     }
                     {
-                        size_t bound = qwbase_png_rgb8_bound(jpeg_width,
+                        size_t bound = qwpng_rgb8_bound(jpeg_width,
                                                              jpeg_height);
                         uint8_t *png = bound != 0u
                             ? (uint8_t *)qw_arena_alloc(extractor->arena,
@@ -4293,7 +4292,7 @@ static void qw_pdf_show_image_stream(QwPdfExtractor *extractor,
                             : NULL;
                         size_t png_size = 0u;
                         if (png != NULL &&
-                            qwbase_png_encode_rgb8(jpeg_rgb, jpeg_width,
+                            qwpng_encode_rgb8(jpeg_rgb, jpeg_width,
                                                    jpeg_height, png, bound,
                                                    &png_size)) {
                             run.image_media_type = "image/png";
@@ -4372,7 +4371,7 @@ static void qw_pdf_show_image_stream(QwPdfExtractor *extractor,
                                               run.flip_x, run.flip_y);
                         }
                         {
-                            size_t bound = qwbase_png_rgb8_bound(page.width,
+                            size_t bound = qwpng_rgb8_bound(page.width,
                                                                  page.height);
                             uint8_t *png = bound != 0u
                                 ? (uint8_t *)qw_arena_alloc(extractor->arena,
@@ -4380,7 +4379,7 @@ static void qw_pdf_show_image_stream(QwPdfExtractor *extractor,
                                 : NULL;
                             size_t png_size = 0u;
                             if (png != NULL &&
-                                qwbase_png_encode_rgb8(rgb, page.width,
+                                qwpng_encode_rgb8(rgb, page.width,
                                                        page.height, png, bound,
                                                        &png_size)) {
                                 run.image_media_type = "image/png";

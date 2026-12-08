@@ -6,7 +6,7 @@
 
 #include "quirewise/ccitt/ccitt.h"
 #include "quirewise/base/compression.h"
-#include "quirewise/base/png.h"
+#include "quirewise/png/png.h"
 #include "quirewise/pdf/pdf.h"
 #include "pdf_internal.h"
 
@@ -29,7 +29,7 @@ static uint32_t read_be32(const unsigned char *p) {
 static void test_png_encoder(void) {
     enum { W = 37, H = 19 };
     unsigned char pixels[W * H];
-    size_t bound = qwbase_png_gray8_bound(W, H);
+    size_t bound = qwpng_gray8_bound(W, H);
     unsigned char *png = (unsigned char *)malloc(bound);
     size_t png_size = 0;
     size_t index;
@@ -37,7 +37,7 @@ static void test_png_encoder(void) {
     for (index = 0; index < sizeof(pixels); index++) {
         pixels[index] = (index % 7u) < 3u ? 0u : 255u;
     }
-    check(qwbase_png_encode_gray8(pixels, W, H, png, bound, &png_size) == 1,
+    check(qwpng_encode_gray8(pixels, W, H, png, bound, &png_size) == 1,
           "png encode");
     check(png_size > 8u &&
               memcmp(png, "\x89PNG\r\n\x1a\n", 8u) == 0,

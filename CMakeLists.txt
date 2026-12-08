@@ -52,6 +52,14 @@ if(NOT TARGET Quirewise::Jpeg)
         find_package(QuirewiseJpeg CONFIG REQUIRED)
     endif()
 endif()
+# Intermediate rasters travel through the IR as PNG; the codec is standalone.
+if(NOT TARGET Quirewise::Png)
+    if(QUIREWISE_PNG_SOURCE_DIR)
+        add_subdirectory("${QUIREWISE_PNG_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/quirewise-png")
+    else()
+        find_package(QuirewisePng CONFIG REQUIRED)
+    endif()
+endif()
 
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 set(_qw_font_data "${CMAKE_CURRENT_BINARY_DIR}/font_data.c")
@@ -119,7 +127,8 @@ target_link_libraries(quirewise_pdf
     PRIVATE $<BUILD_INTERFACE:Quirewise::Base>
     PRIVATE Quirewise::Jbig2
     PRIVATE Quirewise::Ccitt
-    PRIVATE Quirewise::Jpeg)
+    PRIVATE Quirewise::Jpeg
+    PRIVATE Quirewise::Png)
 if(NOT WIN32 AND NOT MSVC)
     # The rasteriser uses pow/sqrt from libm; static archives do not link it.
     target_link_libraries(quirewise_pdf INTERFACE m)
@@ -327,7 +336,7 @@ if(BUILD_TESTING)
     target_compile_features(quirewise_pdf_ccitt_test PRIVATE c_std_11)
     target_include_directories(quirewise_pdf_ccitt_test PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_link_libraries(quirewise_pdf_ccitt_test PRIVATE Quirewise::Pdf Quirewise::Base Quirewise::Ccitt)
+    target_link_libraries(quirewise_pdf_ccitt_test PRIVATE Quirewise::Pdf Quirewise::Base Quirewise::Ccitt Quirewise::Png)
     add_test(NAME quirewise_pdf_ccitt COMMAND quirewise_pdf_ccitt_test)
     add_executable(quirewise_pdf_jbig2_test tests/pdf_jbig2_test.c)
     target_compile_features(quirewise_pdf_jbig2_test PRIVATE c_std_11)
