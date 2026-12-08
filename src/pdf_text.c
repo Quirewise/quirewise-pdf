@@ -4320,18 +4320,18 @@ static void qw_pdf_show_image_stream(QwPdfExtractor *extractor,
             }
             if (jpx_smask != NULL || jpx_decode != NULL || run.flip_x ||
                 run.flip_y) {
-                QwJp2Image page;
+                QwPageImage page;
                 memset(&page, 0, sizeof(page));
                 if (qwjp2_decode(run.image_data, run.image_size,
                                  &page) == QW_STATUS_OK &&
-                    page.channels == QWJP2_CHANNELS_RGB24 &&
-                    page.pixels != NULL &&
+                    page.kind == QW_PAGE_IMAGE_RGB24 &&
+                    page.data != NULL &&
                     page.width > 0u && page.height > 0u) {
                     uint8_t *rgb = (uint8_t *)malloc(page.size);
                     if (rgb != NULL) {
                         size_t pixel;
                         size_t channel;
-                        memcpy(rgb, page.pixels, page.size);
+                        memcpy(rgb, page.data, page.size);
                         if (jpx_decode != NULL) {
                             double mapping[6];
                             for (channel = 0u; channel < 6u; ++channel) {
