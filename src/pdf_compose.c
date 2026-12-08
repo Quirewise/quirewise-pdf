@@ -1082,7 +1082,7 @@ void qw_pdf_compose_options_init(QwPdfComposeOptions *options) {
     qw_limits_init(&options->limits);
 }
 
-int qw_pdf_merge(const char *const *utf8_paths, size_t count,
+QwStatus qw_pdf_merge(const char *const *utf8_paths, size_t count,
                  const QwPdfComposeOptions *options, QwSink *sink,
                  QwReport *report) {
     QwArena *arena;
@@ -1147,7 +1147,7 @@ int qw_pdf_merge(const char *const *utf8_paths, size_t count,
     return status;
 }
 
-int qw_pdf_split(const char *utf8_path, size_t first_page, size_t last_page,
+QwStatus qw_pdf_split(const char *utf8_path, size_t first_page, size_t last_page,
                  const QwPdfComposeOptions *options, QwSink *sink,
                  QwReport *report) {
     QwArena *arena;

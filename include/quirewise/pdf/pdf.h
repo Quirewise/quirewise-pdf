@@ -27,7 +27,7 @@ extern "C" {
 QW_API const QwProvider *quirewise_pdf_provider(void);
 
 /* Registers the provider. Idempotent. */
-QW_API int quirewise_pdf_register(QwError *error);
+QW_API QwStatus quirewise_pdf_register(QwError *error);
 
 /* --------------------------------------------------- composition (v0.8) --- */
 
@@ -55,7 +55,7 @@ QW_API void qw_pdf_compose_options_init(QwPdfComposeOptions *options);
  * Concatenates the pages of `count` PDF files in order. At least one path is
  * required. Returns QW_STATUS_OK and writes a PDF into `sink`.
  */
-QW_API int qw_pdf_merge(const char *const *utf8_paths, size_t count,
+QW_API QwStatus qw_pdf_merge(const char *const *utf8_paths, size_t count,
                         const QwPdfComposeOptions *options, QwSink *sink,
                         QwReport *report);
 
@@ -64,7 +64,7 @@ QW_API int qw_pdf_merge(const char *const *utf8_paths, size_t count,
  * first_page == 0 and last_page == 0 select every page. Returns
  * QW_STATUS_OK and writes a PDF into `sink`.
  */
-QW_API int qw_pdf_split(const char *utf8_path, size_t first_page,
+QW_API QwStatus qw_pdf_split(const char *utf8_path, size_t first_page,
                         size_t last_page, const QwPdfComposeOptions *options,
                         QwSink *sink, QwReport *report);
 

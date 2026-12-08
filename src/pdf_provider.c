@@ -331,6 +331,6 @@ const QwProvider *quirewise_pdf_provider(void) {
     return &qw_pdf_provider_descriptor;
 }
 
-int quirewise_pdf_register(QwError *error) {
+QwStatus quirewise_pdf_register(QwError *error) {
     return qw_registry_register(&qw_pdf_provider_descriptor, error);
 }
