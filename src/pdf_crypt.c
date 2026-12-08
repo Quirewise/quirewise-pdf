@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "quirewise/base/crypto.h"
+#include "quirewise/crypto/crypto.h"
 
 #include "pdf_internal.h"
 
@@ -104,7 +104,7 @@ static void qw_pdf_crypt_rc4(const uint8_t *key, size_t key_size,
 }
 
 static int qw_pdf_crypt_md5(const uint8_t *data, size_t size, uint8_t out[16]) {
-    return qwbase_crypto_md5_digest(data, size, out) == QWBASE_CRYPTO_OK;
+    return qwcrypto_md5_digest(data, size, out) == QW_STATUS_OK;
 }
 
 static void qw_pdf_crypt_pad_password(const char *password, uint8_t out[32]) {
@@ -494,7 +494,7 @@ static int qw_pdf_crypt_aes_cbc(const uint8_t key[16], uint8_t *data,
         size_t i;
         memcpy(cipher, data + offset, 16u);
         memcpy(block, cipher, 16u);
-        if (qwbase_crypto_aes128_ecb_decrypt(key, block, 16u) != QWBASE_CRYPTO_OK) {
+        if (qwcrypto_aes128_ecb_decrypt(key, block, 16u) != QW_STATUS_OK) {
             return 0;
         }
         for (i = 0u; i < 16u; i++) {
@@ -532,8 +532,8 @@ static int qw_pdf_crypt_aes256_cbc_raw(const uint8_t key[32],
         uint8_t cipher[16];
         size_t i;
         memcpy(cipher, data + offset, 16u);
-        if (qwbase_crypto_aes256_ecb_decrypt(key, data + offset, 16u) !=
-            QWBASE_CRYPTO_OK) {
+        if (qwcrypto_aes256_ecb_decrypt(key, data + offset, 16u) !=
+            QW_STATUS_OK) {
             return 0;
         }
         for (i = 0u; i < 16u; i++) {
@@ -560,7 +560,7 @@ static int qw_pdf_crypt_aes128_cbc_encrypt(const uint8_t key[16],
         for (i = 0u; i < 16u; i++) {
             block[i] = (uint8_t)(input[offset + i] ^ previous[i]);
         }
-        if (qwbase_crypto_aes128_ecb_encrypt(key, block, 16u) != QWBASE_CRYPTO_OK) {
+        if (qwcrypto_aes128_ecb_encrypt(key, block, 16u) != QW_STATUS_OK) {
             return 0;
         }
         memcpy(output + offset, block, 16u);
@@ -594,7 +594,7 @@ static int qw_pdf_crypt_r6_hash(const uint8_t *password, size_t password_size,
     if (udata_size > 0u) {
         memcpy(seed + password_size + 8u, udata, udata_size);
     }
-    if (qwbase_crypto_sha256(seed, seed_size, k) != QWBASE_CRYPTO_OK) {
+    if (qwcrypto_sha256(seed, seed_size, k) != QW_STATUS_OK) {
         free(seed);
         return 0;
     }
@@ -636,17 +636,17 @@ static int qw_pdf_crypt_r6_hash(const uint8_t *password, size_t password_size,
             remainder = (remainder * 256u + encrypted[index]) % 3u;
         }
         if (remainder == 0u) {
-            if (qwbase_crypto_sha256(encrypted, offset, k) != QWBASE_CRYPTO_OK) {
+            if (qwcrypto_sha256(encrypted, offset, k) != QW_STATUS_OK) {
                 goto done;
             }
             k_size = 32u;
         } else if (remainder == 1u) {
-            if (qwbase_crypto_sha384(encrypted, offset, k) != QWBASE_CRYPTO_OK) {
+            if (qwcrypto_sha384(encrypted, offset, k) != QW_STATUS_OK) {
                 goto done;
             }
             k_size = 48u;
         } else {
-            if (qwbase_crypto_sha512(encrypted, offset, k) != QWBASE_CRYPTO_OK) {
+            if (qwcrypto_sha512(encrypted, offset, k) != QW_STATUS_OK) {
                 goto done;
             }
             k_size = 64u;

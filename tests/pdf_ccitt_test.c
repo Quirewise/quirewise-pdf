@@ -5,7 +5,7 @@
 #include <string.h>
 
 #include "quirewise/ccitt/ccitt.h"
-#include "quirewise/base/compression.h"
+#include "quirewise/deflate/deflate.h"
 #include "quirewise/png/png.h"
 #include "quirewise/pdf/pdf.h"
 #include "pdf_internal.h"
@@ -58,7 +58,7 @@ static void test_png_encoder(void) {
                         ((size_t)W + 1u) * (size_t)H);
                     check(raw != NULL, "idat buffer");
                     if (raw != NULL) {
-                        check(qwbase_compression_inflate_zlib(
+                        check(qwdeflate_inflate_zlib(
                                   png + position + 8u, length, raw,
                                   ((size_t)W + 1u) * (size_t)H) == 1,
                               "idat inflates");
@@ -243,7 +243,7 @@ static void test_pdf_ccitt_roundtrip(void) {
                             unsigned char *raw = (unsigned char *)malloc(
                                 ((size_t)W + 1u) * (size_t)H);
                             if (raw != NULL &&
-                                qwbase_compression_inflate_zlib(
+                                qwdeflate_inflate_zlib(
                                     text.runs[0].image_data + position + 8u,
                                     length, raw,
                                     ((size_t)W + 1u) * (size_t)H) == 1) {

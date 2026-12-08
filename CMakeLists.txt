@@ -13,11 +13,25 @@ include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 include(CTest)
 
-if(NOT TARGET Quirewise::Base)
-    if(QUIREWISE_BASE_SOURCE_DIR)
-        add_subdirectory("${QUIREWISE_BASE_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/quirewise-base")
+if(NOT TARGET Quirewise::Types)
+    if(QUIREWISE_TYPES_SOURCE_DIR)
+        add_subdirectory("${QUIREWISE_TYPES_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/quirewise-types")
     else()
-        find_package(QuirewiseBase CONFIG REQUIRED)
+        find_package(QuirewiseTypes CONFIG REQUIRED)
+    endif()
+endif()
+if(NOT TARGET Quirewise::Deflate)
+    if(QUIREWISE_DEFLATE_SOURCE_DIR)
+        add_subdirectory("${QUIREWISE_DEFLATE_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/quirewise-deflate")
+    else()
+        find_package(QuirewiseDeflate CONFIG REQUIRED)
+    endif()
+endif()
+if(NOT TARGET Quirewise::Crypto)
+    if(QUIREWISE_CRYPTO_SOURCE_DIR)
+        add_subdirectory("${QUIREWISE_CRYPTO_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/quirewise-crypto")
+    else()
+        find_package(QuirewiseCrypto CONFIG REQUIRED)
     endif()
 endif()
 if(NOT TARGET Quirewise::Core)
@@ -132,7 +146,7 @@ target_include_directories(quirewise_pdf
         )
 target_link_libraries(quirewise_pdf
     PUBLIC Quirewise::Core
-    PRIVATE $<BUILD_INTERFACE:Quirewise::Base>
+    PRIVATE $<BUILD_INTERFACE:Quirewise::Types Quirewise::Deflate Quirewise::Crypto>
     PRIVATE Quirewise::Jbig2
     PRIVATE Quirewise::Ccitt
     PRIVATE Quirewise::Jpeg
@@ -345,13 +359,13 @@ if(BUILD_TESTING)
     target_compile_features(quirewise_pdf_ccitt_test PRIVATE c_std_11)
     target_include_directories(quirewise_pdf_ccitt_test PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_link_libraries(quirewise_pdf_ccitt_test PRIVATE Quirewise::Pdf Quirewise::Base Quirewise::Ccitt Quirewise::Png)
+    target_link_libraries(quirewise_pdf_ccitt_test PRIVATE Quirewise::Pdf Quirewise::Types Quirewise::Deflate Quirewise::Crypto Quirewise::Ccitt Quirewise::Png)
     add_test(NAME quirewise_pdf_ccitt COMMAND quirewise_pdf_ccitt_test)
     add_executable(quirewise_pdf_jbig2_test tests/pdf_jbig2_test.c)
     target_compile_features(quirewise_pdf_jbig2_test PRIVATE c_std_11)
     target_include_directories(quirewise_pdf_jbig2_test PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_link_libraries(quirewise_pdf_jbig2_test PRIVATE Quirewise::Pdf Quirewise::Base Quirewise::Jbig2)
+    target_link_libraries(quirewise_pdf_jbig2_test PRIVATE Quirewise::Pdf Quirewise::Types Quirewise::Deflate Quirewise::Crypto Quirewise::Jbig2)
     target_compile_definitions(quirewise_pdf_jbig2_test PRIVATE
         QW_PDF_JBIG2_SYMBOL="${CMAKE_CURRENT_SOURCE_DIR}/../quirewise-jbig2/tests/data/jbig2/symbol-dict.jb2"
         QW_PDF_JBIG2_SYMBOL_PBM="${CMAKE_CURRENT_SOURCE_DIR}/../quirewise-jbig2/tests/data/jbig2/symbol-dict.pbm"

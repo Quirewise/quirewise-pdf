@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "quirewise/base/compression.h"
+#include "quirewise/deflate/deflate.h"
 #include "quirewise/jbig2/jbig2.h"
 #include "quirewise/pdf/pdf.h"
 #include "pdf_internal.h"
@@ -176,7 +176,7 @@ static void test_pdf_jbig2_roundtrip(void) {
                             unsigned char *raw = (unsigned char *)malloc(
                                 ((size_t)W + 1u) * (size_t)H);
                             if (raw != NULL &&
-                                qwbase_compression_inflate_zlib(
+                                qwdeflate_inflate_zlib(
                                     text.runs[0].image_data + position + 8u,
                                     length, raw,
                                     ((size_t)W + 1u) * (size_t)H) == 1) {
@@ -312,7 +312,7 @@ static void test_pdf_symbol_dictionary(void) {
                         unsigned char *raw = (unsigned char *)malloc(
                             ((size_t)W + 1u) * (size_t)H);
                         if (raw != NULL &&
-                            qwbase_compression_inflate_zlib(
+                            qwdeflate_inflate_zlib(
                                 text.runs[0].image_data + position + 8u,
                                 length, raw, ((size_t)W + 1u) * (size_t)H) ==
                                 1) {
@@ -411,7 +411,7 @@ static void test_pdf_jbig2_default_polarity(void) {
                             unsigned char *raw = (unsigned char *)malloc(
                                 ((size_t)W + 1u) * (size_t)H);
                             if (raw != NULL &&
-                                qwbase_compression_inflate_zlib(
+                                qwdeflate_inflate_zlib(
                                     text.runs[0].image_data + position + 8u,
                                     length, raw,
                                     ((size_t)W + 1u) * (size_t)H) == 1) {
