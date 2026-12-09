@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(QuirewisePdf VERSION 0.9.0 LANGUAGES C)
+project(QuirewisePdf VERSION 0.9.1 LANGUAGES C)
 
 option(QUIREWISE_BUILD_SHARED "Build Quirewise libraries as shared libraries" OFF)
 
@@ -145,13 +145,9 @@ target_include_directories(quirewise_pdf
         "${CMAKE_CURRENT_BINARY_DIR}"
         )
 target_link_libraries(quirewise_pdf
-    PUBLIC Quirewise::Core
-    PRIVATE $<BUILD_INTERFACE:Quirewise::Types Quirewise::Deflate Quirewise::Crypto>
-    PRIVATE Quirewise::Jbig2
-    PRIVATE Quirewise::Ccitt
-    PRIVATE Quirewise::Jpeg
-    PRIVATE Quirewise::Png
-    PRIVATE Quirewise::Jp2)
+    PUBLIC Quirewise::Core Quirewise::Types Quirewise::Deflate Quirewise::Crypto
+           Quirewise::Jbig2 Quirewise::Ccitt Quirewise::Jpeg Quirewise::Png
+           Quirewise::Jp2)
 if(NOT WIN32 AND NOT MSVC)
     # The rasteriser uses pow/sqrt from libm; static archives do not link it.
     target_link_libraries(quirewise_pdf INTERFACE m)
