@@ -266,4 +266,31 @@ char *qw_pdf_arena_strndup(QwArena *arena, const char *text, size_t length);
 QwPdfObj *qw_pdf_new_obj(QwArena *arena, QwPdfKind kind);
 QwPdfObj *qw_pdf_new_null(QwArena *arena);
 
+
+/* ---- Font glyph outlines -------------------------------------------------
+ * Implemented by src/pdf_glyph.c (TrueType) and src/pdf_cff_glyph.c (CFF).
+ * Points are in font units; quadratic control points stay off-curve. */
+
+typedef struct QwPdfGlyphOutline {
+    int16_t *x;
+    int16_t *y;
+    uint8_t *on_curve;
+    size_t count;
+    size_t capacity;
+    size_t *contour_end;
+    size_t contour_count;
+    size_t contour_capacity;
+    int16_t x_min;
+    int16_t y_min;
+    int16_t x_max;
+    int16_t y_max;
+} QwPdfGlyphOutline;
+
+int qw_pdf_glyph_outline(const uint8_t *font, size_t font_size, uint32_t gid,
+                         QwPdfGlyphOutline *outline);
+void qw_pdf_glyph_outline_free(QwPdfGlyphOutline *outline);
+uint16_t qw_pdf_glyph_units_per_em(const uint8_t *font, size_t font_size);
+uint32_t qw_pdf_glyph_gid_for_code(const uint8_t *font, size_t font_size,
+                                   uint32_t code);
+
 #endif /* QUIREWISE_PDF_INTERNAL_H */
