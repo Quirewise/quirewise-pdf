@@ -2,7 +2,7 @@
  * decoded procedure into a node tree and executes the subset of operators used
  * by tint transforms (arithmetic, comparisons, stack shuffling, if/ifelse). */
 
-#include "pdf_internal.h"
+#include "quirewise/pdf/internal/pdf_internal.h"
 
 #include <math.h>
 #include <stddef.h>

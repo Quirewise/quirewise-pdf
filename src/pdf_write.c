@@ -8,7 +8,7 @@
 #include "quirewise/jbig2/jbig2.h"
 #include "quirewise/pdf/pdf.h"
 #include "font/pdf_font.h"
-#include "pdf_internal.h"
+#include "quirewise/pdf/internal/pdf_internal.h"
 
 extern const unsigned char qw_pdf_embedded_font_bytes[];
 extern const unsigned long qw_pdf_embedded_font_size;

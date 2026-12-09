@@ -17,7 +17,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "pdf_internal.h"
+#include "quirewise/pdf/internal/pdf_internal.h"
 #include "pdf_encoding.h"
 
 /* A CMap code is at most 4 bytes; destination strings are short UTF-16BE. */

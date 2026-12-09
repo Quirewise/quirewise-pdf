@@ -8,7 +8,7 @@
 #include "quirewise/deflate/deflate.h"
 #include "quirewise/jbig2/jbig2.h"
 #include "quirewise/pdf/pdf.h"
-#include "pdf_internal.h"
+#include "quirewise/pdf/internal/pdf_internal.h"
 
 static int failures;
 

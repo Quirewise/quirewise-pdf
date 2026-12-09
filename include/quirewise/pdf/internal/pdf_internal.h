@@ -196,6 +196,16 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
 int qw_pdf_open(QwSource *source, const QwLimits *limits, int repair_level,
                 const char *password, QwArena *arena,
                 QwPdfDocument **out_document, QwReport *report);
+
+/*
+ * Same as qw_pdf_open, but a document whose password is missing or wrong opens
+ * with QW_STATUS_OK and qw_pdf_crypt_ready() == 0: the object graph and page
+ * geometry are readable, page content streams are not decoded. Callers that need
+ * pixels must reopen with the password.
+ */
+int qw_pdf_open_ex(QwSource *source, const QwLimits *limits, int repair_level,
+                   const char *password, int allow_locked, QwArena *arena,
+                   QwPdfDocument **out_document, QwReport *report);
 void qw_pdf_close(QwPdfDocument *document);
 
 size_t qw_pdf_page_count(const QwPdfDocument *document);

@@ -12,7 +12,7 @@
 #include "quirewise/png/png.h"
 #include "quirewise/core/flate.h"
 #include "pdf_encoding.h"
-#include "pdf_internal.h"
+#include "quirewise/pdf/internal/pdf_internal.h"
 
 /* -------------------------------------------------------------- matrix --- */
 

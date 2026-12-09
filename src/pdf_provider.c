@@ -2,7 +2,7 @@
 #include <string.h>
 
 #include "quirewise/pdf/pdf.h"
-#include "pdf_internal.h"
+#include "quirewise/pdf/internal/pdf_internal.h"
 
 /* ------------------------------------------------------------ helpers --- */
 

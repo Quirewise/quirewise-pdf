@@ -5,7 +5,7 @@
 
 #include "quirewise/core/flate.h"
 #include "pdf_encoding.h"
-#include "pdf_internal.h"
+#include "quirewise/pdf/internal/pdf_internal.h"
 
 /* ---------------------------------------------------------------- model -- */
 
@@ -1818,11 +1818,15 @@ static int qw_pdf_collect_pages(QwPdfDocument *document, QwPdfObj *node,
                 }
             }
             qw_buffer_init(&page.content);
-            if (qw_pdf_append_content(document,
-                                      qw_pdf_dict_get(document, node, "Contents"),
-                                      &page.content) != QW_STATUS_OK) {
-                qw_buffer_free(&page.content);
-                return QW_STATUS_ERR_FORMAT;
+            /* While a document is locked its streams are still encrypted:
+             * geometry stays readable, content does not. */
+            if (!document->encrypted || qw_pdf_crypt_ready(document)) {
+                if (qw_pdf_append_content(
+                        document, qw_pdf_dict_get(document, node, "Contents"),
+                        &page.content) != QW_STATUS_OK) {
+                    qw_buffer_free(&page.content);
+                    return QW_STATUS_ERR_FORMAT;
+                }
             }
             {
                 int push_status = qw_pdf_push_page(document, &page);
@@ -2428,9 +2432,9 @@ static int qw_pdf_load_one_object_stream(QwPdfDocument *document,
     return QW_STATUS_OK;
 }
 
-int qw_pdf_open(QwSource *source, const QwLimits *limits, int repair_level,
-                const char *password, QwArena *arena,
-                QwPdfDocument **out_document, QwReport *report) {
+int qw_pdf_open_ex(QwSource *source, const QwLimits *limits, int repair_level,
+                   const char *password, int allow_locked, QwArena *arena,
+                   QwPdfDocument **out_document, QwReport *report) {
     QwPdfDocument *document;
     QwBuffer buffer;
     QwError error;
@@ -2551,24 +2555,28 @@ int qw_pdf_open(QwSource *source, const QwLimits *limits, int repair_level,
             status = qw_pdf_crypt_setup(document, encrypt, document->trailer,
                                         password, &error, report);
             if (status != QW_STATUS_OK) {
-                if (report != NULL) {
-                    qw_report_set_error(report, &error);
-                }
-                return status;
-            }
-            document->encrypted = 1;
-            for (i = 0; i < document->object_capacity; i++) {
-                if (document->objects[i] != NULL &&
-                    !qw_pdf_crypt_decrypt_tree(
-                        document, document->objects[i], (long long)i,
-                        document->objects[i]->generation)) {
-                    qw_error_set(&error, QW_STATUS_ERR_SECURITY,
-                                 "pdf/decrypt",
-                                 "an object could not be decrypted");
+                if (!(allow_locked && status == QW_STATUS_ERR_SECURITY)) {
                     if (report != NULL) {
                         qw_report_set_error(report, &error);
                     }
-                    return QW_STATUS_ERR_SECURITY;
+                    return status;
+                }
+                document->encrypted = 1;
+            } else {
+                document->encrypted = 1;
+                for (i = 0; i < document->object_capacity; i++) {
+                    if (document->objects[i] != NULL &&
+                        !qw_pdf_crypt_decrypt_tree(
+                            document, document->objects[i], (long long)i,
+                            document->objects[i]->generation)) {
+                        qw_error_set(&error, QW_STATUS_ERR_SECURITY,
+                                     "pdf/decrypt",
+                                     "an object could not be decrypted");
+                        if (report != NULL) {
+                            qw_report_set_error(report, &error);
+                        }
+                        return QW_STATUS_ERR_SECURITY;
+                    }
                 }
             }
         }
@@ -2671,4 +2679,11 @@ int qw_pdf_is_encrypted(const QwPdfDocument *document) {
 
 QwPdfObj *qw_pdf_info(QwPdfDocument *document) {
     return document == NULL ? NULL : document->info;
+}
+
+int qw_pdf_open(QwSource *source, const QwLimits *limits, int repair_level,
+                const char *password, QwArena *arena,
+                QwPdfDocument **out_document, QwReport *report) {
+    return qw_pdf_open_ex(source, limits, repair_level, password, 0, arena,
+                          out_document, report);
 }

@@ -10,7 +10,7 @@
 
 #include "quirewise/crypto/crypto.h"
 
-#include "pdf_internal.h"
+#include "quirewise/pdf/internal/pdf_internal.h"
 
 static int qw_pdf_crypt_r6_hash(const uint8_t *password, size_t password_size,
                                 const uint8_t salt[8], const uint8_t *udata,
