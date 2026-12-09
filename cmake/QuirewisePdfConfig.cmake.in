@@ -2,6 +2,9 @@
 
 include(CMakeFindDependencyMacro)
 find_dependency(QuirewiseCore CONFIG)
+find_dependency(QuirewiseDeflate CONFIG)
+find_dependency(QuirewiseCrypto CONFIG)
+
 find_dependency(QuirewiseJbig2 CONFIG)
 find_dependency(QuirewiseCcitt CONFIG)
 find_dependency(QuirewiseJpeg CONFIG)
