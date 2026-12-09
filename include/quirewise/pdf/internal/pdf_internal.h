@@ -290,6 +290,8 @@ int qw_pdf_glyph_outline(const uint8_t *font, size_t font_size, uint32_t gid,
                          QwPdfGlyphOutline *outline);
 void qw_pdf_glyph_outline_free(QwPdfGlyphOutline *outline);
 uint16_t qw_pdf_glyph_units_per_em(const uint8_t *font, size_t font_size);
+uint16_t qw_pdf_glyph_advance_1000(const uint8_t *font, size_t font_size,
+                                   uint32_t gid);
 uint32_t qw_pdf_glyph_gid_for_code(const uint8_t *font, size_t font_size,
                                    uint32_t code);
 

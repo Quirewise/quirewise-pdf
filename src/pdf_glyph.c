@@ -105,6 +105,37 @@ static int outline_push(QwPdfGlyphOutline *outline, int32_t x, int32_t y,
     return 1;
 }
 
+
+uint16_t qw_pdf_glyph_advance_1000(const uint8_t *font, size_t font_size,
+                                   uint32_t gid) {
+    size_t hhea = 0u, hhea_length = 0u;
+    size_t hmtx = 0u, hmtx_length = 0u;
+    const uint8_t *data = font;
+    uint16_t number_of_hmetrics;
+    uint16_t units;
+    uint16_t advance;
+
+    if (font == NULL || font_size < 12u) return 0u;
+    if (!find_table(data, font_size, "hhea", &hhea, &hhea_length) ||
+        hhea_length < 36u) {
+        return 0u;
+    }
+    if (!find_table(data, font_size, "hmtx", &hmtx, &hmtx_length)) {
+        return 0u;
+    }
+    units = qw_pdf_glyph_units_per_em(data, font_size);
+    if (units == 0u) units = 1000u;
+    number_of_hmetrics =
+        (uint16_t)(((uint16_t)data[hhea + 34u] << 8) | data[hhea + 35u]);
+    if (number_of_hmetrics == 0u) return 0u;
+    if (gid >= (uint32_t)number_of_hmetrics) {
+        gid = (uint32_t)number_of_hmetrics - 1u;
+    }
+    advance = (uint16_t)(((uint16_t)data[hmtx + gid * 4u] << 8) |
+                         data[hmtx + gid * 4u + 1u]);
+    return (uint16_t)((uint32_t)advance * 1000u / units);
+}
+
 uint16_t qw_pdf_glyph_units_per_em(const uint8_t *font, size_t font_size) {
     size_t offset;
     size_t length;
