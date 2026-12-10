@@ -1235,3 +1235,112 @@ int qw_pdf_cmap_decode(const QwPdfCMap *cmap, const uint8_t *data, size_t size,
     /* Odd trailing bytes are ignored: the string ended mid-code. */
     return QW_STATUS_OK;
 }
+
+static int qw_pdf_encoding_codepoint(const QwPdfEncoding *encoding,
+                                     uint32_t code) {
+    if (encoding == NULL || code > 255u) {
+        return 0;
+    }
+    return (int)encoding->codepoint[code];
+}
+
+QwStatus qw_pdf_font_code_unicode(QwPdfDocument *document, QwPdfObj *font,
+                                  uint32_t code, uint32_t *out_codepoint) {
+    QwPdfObj *encoding;
+    QwPdfObj *to_unicode;
+    const char *base_name = NULL;
+    const char *difference_names[256] = {0};
+    size_t difference_count = 256u;
+    int current_code = 0;
+    QwPdfEncoding *simple = NULL;
+
+    if (document == NULL || font == NULL || out_codepoint == NULL ||
+        font->kind != QW_PDF_DICT) {
+        return QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    to_unicode = qw_pdf_resolve(
+        document, qw_pdf_dict_get(document, font, "ToUnicode"));
+    if (to_unicode != NULL && to_unicode->kind == QW_PDF_STREAM) {
+        QwBuffer buffer;
+        QwError error;
+        qw_error_clear(&error);
+        qw_buffer_init(&buffer);
+        if (qw_pdf_stream_decode(document, to_unicode, &buffer, &error) ==
+            QW_STATUS_OK) {
+            QwPdfCMap *cmap = NULL;
+            if (qw_pdf_cmap_parse(document->arena, buffer.data, buffer.size,
+                                  &cmap) == QW_STATUS_OK &&
+                cmap != NULL) {
+                uint8_t one = (uint8_t)code;
+                QwBuffer text;
+                qw_buffer_init(&text);
+                if (qw_pdf_cmap_decode(cmap, &one, 1u, &text) ==
+                        QW_STATUS_OK &&
+                    text.size > 0u) {
+                    const uint8_t *u = text.data;
+                    uint32_t cp = u[0];
+                    if (cp >= 0xC0u && text.size >= 2u) {
+                        cp = ((cp & 0x1Fu) << 6) | (u[1] & 0x3Fu);
+                        if ((cp & 0x800u) != 0u && text.size >= 3u) {
+                            cp = ((cp & 0x3FFu) << 6) | (u[2] & 0x3Fu);
+                        }
+                    }
+                    if (cp != 0xFFFDu) {
+                        *out_codepoint = cp;
+                        qw_buffer_free(&text);
+                        qw_buffer_free(&buffer);
+                        return QW_STATUS_OK;
+                    }
+                }
+                qw_buffer_free(&text);
+            }
+        }
+        qw_buffer_free(&buffer);
+    }
+    encoding = qw_pdf_resolve(document,
+                              qw_pdf_dict_get(document, font, "Encoding"));
+    if (encoding != NULL && encoding->kind == QW_PDF_DICT) {
+        base_name = qw_pdf_obj_name(
+            document, qw_pdf_dict_get(document, encoding, "BaseEncoding"));
+        {
+            QwPdfObj *differences = qw_pdf_resolve(
+                document, qw_pdf_dict_get(document, encoding, "Differences"));
+            if (differences != NULL && differences->kind == QW_PDF_ARRAY) {
+                size_t i;
+                for (i = 0u; i < differences->value.array.count; ++i) {
+                    QwPdfObj *item = qw_pdf_resolve(
+                        document, differences->value.array.items[i]);
+                    if (item != NULL && item->kind == QW_PDF_INT) {
+                        current_code = (int)item->value.integer;
+                    } else if (item != NULL &&
+                               (item->kind == QW_PDF_NAME ||
+                                item->kind == QW_PDF_STRING)) {
+                        if (current_code >= 0 && current_code <= 255) {
+                            difference_names[current_code] =
+                                item->kind == QW_PDF_NAME
+                                    ? item->value.name
+                                    : (const char *)item->value.string.data;
+                        }
+                        ++current_code;
+                    }
+                }
+            }
+        }
+    } else if (encoding != NULL) {
+        base_name = qw_pdf_obj_name(document, encoding);
+    }
+    if (qw_pdf_encoding_create(document->arena, base_name, 0,
+                               difference_names, difference_count,
+                               &simple) != QW_STATUS_OK) {
+        return QW_STATUS_ERR_UNSUPPORTED;
+    }
+    {
+        int cp = qw_pdf_encoding_codepoint(simple, code);
+        if (cp != 0) {
+            *out_codepoint = (uint32_t)cp;
+            return QW_STATUS_OK;
+        }
+    }
+    *out_codepoint = code;
+    return QW_STATUS_OK;
+}

@@ -318,4 +318,9 @@ int qw_pdf_cff_gid_for_name(const uint8_t *cff, size_t cff_size,
                             const char *name, uint32_t *out_gid);
 void qw_pdf_cff_font_matrix(const uint8_t *cff, size_t cff_size, double *a,
                             double *d);
+
+/* Maps a simple-font character code to a Unicode scalar using the font's
+ * /Encoding (base encoding + /Differences) and /ToUnicode CMap. */
+QwStatus qw_pdf_font_code_unicode(QwPdfDocument *document, QwPdfObj *font,
+                                  uint32_t code, uint32_t *out_codepoint);
 #endif /* QUIREWISE_PDF_INTERNAL_H */
