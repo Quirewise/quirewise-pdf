@@ -316,6 +316,8 @@ int qw_pdf_cff_glyph_outline(const uint8_t *cff, size_t cff_size, uint32_t gid,
 void qw_pdf_cff_glyph_free(QwPdfCffGlyph *glyph);
 int qw_pdf_cff_gid_for_name(const uint8_t *cff, size_t cff_size,
                             const char *name, uint32_t *out_gid);
+int qw_pdf_cff_gid_for_cid(const uint8_t *cff, size_t cff_size, uint32_t cid,
+                           uint32_t *out_gid);
 void qw_pdf_cff_font_matrix(const uint8_t *cff, size_t cff_size, double *a,
                             double *d);
 

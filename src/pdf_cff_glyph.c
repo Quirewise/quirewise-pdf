@@ -1041,6 +1041,124 @@ static int cff_sid_name(const uint8_t *cff, size_t cff_size, size_t strings,
     }
 }
 
+
+int qw_pdf_cff_gid_for_cid(const uint8_t *cff, size_t cff_size, uint32_t cid,
+                           uint32_t *out_gid) {
+    CffContext context;
+    CffIndex char_strings;
+    size_t charset = 0u;
+    CffIndex top_index;
+    const uint8_t *top_dict;
+    size_t top_dict_size;
+    size_t position;
+    size_t gid;
+
+    if (cff == NULL || out_gid == NULL) {
+        return 0;
+    }
+    if (!cff_open(cff, cff_size, &context) ||
+        !cff_find_char_strings(&context, &char_strings)) {
+        return 0;
+    }
+    position = cff[2];
+    {
+        CffIndex name_index;
+        if (!cff_read_index(cff, cff_size, position, &name_index)) {
+            return 0;
+        }
+        position += name_index.length;
+    }
+    if (!cff_read_index(cff, cff_size, position, &top_index) ||
+        top_index.count < 1u ||
+        !cff_index_get(cff, cff_size, &top_index, 0u, &top_dict,
+                       &top_dict_size)) {
+        return 0;
+    }
+    {
+        size_t cursor = 0u;
+        double operands[CFF_MAX_OPERANDS];
+        size_t operand_count = 0u;
+        while (cursor < top_dict_size) {
+            uint8_t b0 = top_dict[cursor];
+            if (b0 <= 21u) {
+                size_t operator = b0;
+                cursor++;
+                if (b0 == 12u && cursor < top_dict_size) {
+                    operator = 1200u + top_dict[cursor];
+                    cursor++;
+                }
+                if (operator == 15u && operand_count > 0u) {
+                    charset = (size_t)operands[0];
+                }
+                operand_count = 0u;
+            } else {
+                {
+                    double value;
+                    if (operand_count >= CFF_MAX_OPERANDS) {
+                        operand_count = 0u;
+                    }
+                    if (!cff_dict_number(top_dict, top_dict_size, &cursor,
+                                         &value)) {
+                        cursor++;
+                        operand_count = 0u;
+                        continue;
+                    }
+                    operands[operand_count++] = value;
+                }
+            }
+        }
+    }
+    if (charset == 0u) {
+        if (cid < 96u && cid < char_strings.count) {
+            *out_gid = cid;
+            return 1;
+        }
+        return 0;
+    }
+    if (charset + 1u > cff_size) {
+        return 0;
+    }
+    {
+        uint8_t format = cff[charset];
+        uint32_t current_gid = 1u;
+        size_t cursor = charset + 1u;
+        if (format == 0u) {
+            while (cursor + 2u <= cff_size && current_gid < char_strings.count) {
+                unsigned value = ((unsigned)cff[cursor] << 8) | cff[cursor + 1u];
+                cursor += 2u;
+                if ((uint32_t)value == cid) {
+                    *out_gid = current_gid;
+                    return 1;
+                }
+                ++current_gid;
+            }
+        } else if (format == 1u || format == 2u) {
+            while (cursor + (format == 1u ? 3u : 4u) <= cff_size &&
+                   current_gid < char_strings.count) {
+                unsigned first = ((unsigned)cff[cursor] << 8) | cff[cursor + 1u];
+                unsigned count;
+                cursor += 2u;
+                if (format == 1u) {
+                    count = cff[cursor];
+                    cursor += 1u;
+                } else {
+                    count = ((unsigned)cff[cursor] << 8) | cff[cursor + 1u];
+                    cursor += 2u;
+                }
+                if (cid >= first && cid <= first + count) {
+                    *out_gid = current_gid + (cid - first);
+                    return 1;
+                }
+                current_gid += count + 1u;
+            }
+        }
+    }
+    for (gid = 1u; gid < char_strings.count; ++gid) {
+        (void)gid;
+    }
+    return 0;
+}
+
 int qw_pdf_cff_gid_for_name(const uint8_t *cff, size_t cff_size,
                             const char *name, uint32_t *out_gid) {
     CffContext context;
