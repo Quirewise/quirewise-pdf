@@ -1344,3 +1344,93 @@ QwStatus qw_pdf_font_code_unicode(QwPdfDocument *document, QwPdfObj *font,
     *out_codepoint = code;
     return QW_STATUS_OK;
 }
+
+int qw_pdf_unicode_to_glyph_name(uint32_t codepoint, char *out,
+                                 size_t capacity) {
+    size_t i;
+    if (out == NULL || capacity < 2u) {
+        return 0;
+    }
+    for (i = 0u; i < sizeof(qw_pdf_glyphs) / sizeof(qw_pdf_glyphs[0]); ++i) {
+        if (qw_pdf_glyphs[i].codepoint == codepoint) {
+            size_t length = strlen(qw_pdf_glyphs[i].name);
+            if (length >= capacity) {
+                length = capacity - 1u;
+            }
+            memcpy(out, qw_pdf_glyphs[i].name, length);
+            out[length] = '\0';
+            return 1;
+        }
+    }
+    if (codepoint <= 0xFFFFu) {
+        static const char hex[] = "0123456789ABCDEF";
+        if (capacity < 8u) {
+            return 0;
+        }
+        out[0] = 'u';
+        out[1] = 'n';
+        out[2] = 'i';
+        out[3] = hex[(codepoint >> 12) & 0xFu];
+        out[4] = hex[(codepoint >> 8) & 0xFu];
+        out[5] = hex[(codepoint >> 4) & 0xFu];
+        out[6] = hex[codepoint & 0xFu];
+        out[7] = '\0';
+        return 1;
+    }
+    return 0;
+}
+
+QwStatus qw_pdf_font_code_glyph_name(QwPdfDocument *document, QwPdfObj *font,
+                                     uint32_t code, char *out,
+                                     size_t capacity) {
+    QwPdfObj *encoding;
+    if (document == NULL || font == NULL || out == NULL || capacity < 2u ||
+        font->kind != QW_PDF_DICT) {
+        return QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    encoding = qw_pdf_resolve(document,
+                              qw_pdf_dict_get(document, font, "Encoding"));
+    if (encoding != NULL && encoding->kind == QW_PDF_DICT) {
+        QwPdfObj *differences = qw_pdf_resolve(
+            document, qw_pdf_dict_get(document, encoding, "Differences"));
+        if (differences != NULL && differences->kind == QW_PDF_ARRAY) {
+            int current = 0;
+            size_t i;
+            for (i = 0u; i < differences->value.array.count; ++i) {
+                QwPdfObj *item = qw_pdf_resolve(
+                    document, differences->value.array.items[i]);
+                if (item != NULL && item->kind == QW_PDF_INT) {
+                    current = (int)item->value.integer;
+                } else if (item != NULL &&
+                           (item->kind == QW_PDF_NAME ||
+                            item->kind == QW_PDF_STRING)) {
+                    if (current == (int)code) {
+                        const char *name =
+                            item->kind == QW_PDF_NAME
+                                ? item->value.name
+                                : (const char *)item->value.string.data;
+                        size_t length = strlen(name);
+                        if (length >= capacity) {
+                            length = capacity - 1u;
+                        }
+                        memcpy(out, name, length);
+                        out[length] = '\0';
+                        return QW_STATUS_OK;
+                    }
+                    ++current;
+                }
+            }
+        }
+    }
+    {
+        uint32_t unicode = code;
+        if (qw_pdf_font_code_unicode(document, font, code, &unicode) !=
+            QW_STATUS_OK) {
+            unicode = code;
+        }
+        if (qw_pdf_unicode_to_glyph_name(unicode, out, capacity)) {
+            return QW_STATUS_OK;
+        }
+    }
+    return QW_STATUS_ERR_UNSUPPORTED;
+}

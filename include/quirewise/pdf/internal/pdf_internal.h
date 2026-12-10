@@ -323,4 +323,14 @@ void qw_pdf_cff_font_matrix(const uint8_t *cff, size_t cff_size, double *a,
  * /Encoding (base encoding + /Differences) and /ToUnicode CMap. */
 QwStatus qw_pdf_font_code_unicode(QwPdfDocument *document, QwPdfObj *font,
                                   uint32_t code, uint32_t *out_codepoint);
+
+/* Reverse Adobe glyph-name lookup for a Unicode scalar ("uniXXXX" fallback). */
+int qw_pdf_unicode_to_glyph_name(uint32_t codepoint, char *out,
+                                 size_t capacity);
+
+/* Glyph name for a simple-font code: /Differences name, else the base
+ * encoding's name for the code's Unicode scalar. */
+QwStatus qw_pdf_font_code_glyph_name(QwPdfDocument *document, QwPdfObj *font,
+                                     uint32_t code, char *out,
+                                     size_t capacity);
 #endif /* QUIREWISE_PDF_INTERNAL_H */
