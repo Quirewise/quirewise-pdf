@@ -437,6 +437,12 @@ typedef struct QwPdfFontCache {
     struct QwPdfFontCache *next;
 } QwPdfFontCache;
 
+void qw_pdf_clear_font_cache(QwPdfDocument *document) {
+    if (document != NULL) {
+        document->font_cache = NULL;
+    }
+}
+
 static QwPdfFont *qw_pdf_load_font(QwPdfExtractor *extractor,
                                    const char *resource_name) {
     QwPdfObj *fonts = qw_pdf_dict_get(extractor->document, extractor->resources,

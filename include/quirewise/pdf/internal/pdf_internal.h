@@ -186,6 +186,11 @@ typedef struct QwPdfPageText {
 
 /* Opens and indexes a PDF. On failure *out_document is NULL and report is set. */
 /* Encryption helpers (pdf_crypt.c). */
+/* Drops the font cache. Fonts cached by the extractor live in the
+ * caller-supplied arena, so the owner must clear the cache before that
+ * arena is destroyed. */
+void qw_pdf_clear_font_cache(QwPdfDocument *document);
+
 int qw_pdf_crypt_setup(QwPdfDocument *document, QwPdfObj *encrypt,
                        QwPdfObj *trailer, const char *password,
                        QwError *error, QwReport *report);
