@@ -171,6 +171,12 @@ typedef struct QwPdfTextRun {
     const char *image_media_type;
     int flip_x; /* the image CTM mirrors the unit square horizontally */
     int flip_y; /* the image CTM mirrors the unit square vertically */
+    double origin_x;
+    double origin_y;
+    double tm_a;
+    double tm_b;
+    double tm_c;
+    double tm_d;
 } QwPdfTextRun;
 
 typedef struct QwPdfPageText {

@@ -1495,6 +1495,12 @@ static void qw_pdf_show_string(QwPdfExtractor *extractor, const uint8_t *data,
             run.bbox.y1 = run.bbox.y0 + 1.0;
         }
         run.font_size = font_size;
+        run.origin_x = origin.x;
+        run.origin_y = origin.y;
+        run.tm_a = combined.a;
+        run.tm_b = combined.b;
+        run.tm_c = combined.c;
+        run.tm_d = combined.d;
         run.color = qw_pdf_rgb_color(state);
         run.text = qw_arena_strndup(extractor->arena, (const char *)utf8.data,
                                     utf8.size);
