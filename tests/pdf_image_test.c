@@ -1,8 +1,22 @@
 #include <stdio.h>
+
+#include "pdf_image_fixture_macros.h"
 #include <string.h>
 
 #include "quirewise/core/core.h"
 #include "quirewise/pdf/pdf.h"
+
+static const char *qw_pdf_fixture_path(const char *name) {
+    static char buffers[8][1024];
+    static size_t next;
+    char *buffer = buffers[next++ % 8u];
+    snprintf(buffer, sizeof(buffers[0]), "%s/%s", QW_PDF_FIXTURE_DIR, name);
+    return buffer;
+}
+
+#define QW_PDF_FIXTURE_PATH(name) qw_pdf_fixture_path(name)
+
+
 
 #ifndef QW_PDF_IMAGE_JPEG
 #  define QW_PDF_IMAGE_JPEG "image-jpeg.pdf"
