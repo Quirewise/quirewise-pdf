@@ -30,6 +30,7 @@ static int find_table(const uint8_t *font, size_t size, const char *tag,
     size_t index;
     if (size < 12u ||
         (memcmp(font, "\x00\x01\x00\x00", 4u) != 0 &&
+         memcmp(font, "true", 4u) != 0 && memcmp(font, "typ1", 4u) != 0 &&
          memcmp(font, "OTTO", 4u) != 0)) {
         return 0;
     }
@@ -149,6 +150,142 @@ uint16_t qw_pdf_glyph_units_per_em(const uint8_t *font, size_t font_size) {
     return ok && units ? units : 1000u;
 }
 
+/* Macintosh Roman maps 0x80..0xFF to these code points; 0x00..0x7F is ASCII.
+ * Legacy Macintosh cmap subtables are keyed by those single-byte codes, so a
+ * code point has to be translated back before the subtable can be queried. */
+static const uint16_t mac_roman_high[128] = {
+    0x00C4, 0x00C5, 0x00C7, 0x00C9, 0x00D1, 0x00D6, 0x00DC, 0x00E1,
+    0x00E0, 0x00E2, 0x00E4, 0x00E3, 0x00E5, 0x00E7, 0x00E9, 0x00E8,
+    0x00EA, 0x00EB, 0x00ED, 0x00EC, 0x00EE, 0x00EF, 0x00F1, 0x00F3,
+    0x00F2, 0x00F4, 0x00F6, 0x00F5, 0x00FA, 0x00F9, 0x00FB, 0x00FC,
+    0x2020, 0x00B0, 0x00A2, 0x00A3, 0x00A7, 0x2022, 0x00B6, 0x00DF,
+    0x00AE, 0x00A9, 0x2122, 0x00B4, 0x00A8, 0x2260, 0x00C6, 0x00D8,
+    0x221E, 0x00B1, 0x2264, 0x2265, 0x00A5, 0x00B5, 0x2202, 0x2211,
+    0x220F, 0x03C0, 0x222B, 0x00AA, 0x00BA, 0x03A9, 0x00E6, 0x00F8,
+    0x00BF, 0x00A1, 0x00AC, 0x221A, 0x0192, 0x2248, 0x2206, 0x00AB,
+    0x00BB, 0x2026, 0x00A0, 0x00C0, 0x00C3, 0x00D5, 0x0152, 0x0153,
+    0x2013, 0x2014, 0x201C, 0x201D, 0x2018, 0x2019, 0x00F7, 0x25CA,
+    0x00FF, 0x0178, 0x2044, 0x20AC, 0x2039, 0x203A, 0xFB01, 0xFB02,
+    0x2021, 0x00B7, 0x201A, 0x201E, 0x2030, 0x00C2, 0x00CA, 0x00C1,
+    0x00CB, 0x00C8, 0x00CD, 0x00CE, 0x00CF, 0x00CC, 0x00D3, 0x00D4,
+    0xF8FF, 0x00D2, 0x00DA, 0x00DB, 0x00D9, 0x0131, 0x02C6, 0x02DC,
+    0x00AF, 0x02D8, 0x02D9, 0x02DA, 0x00B8, 0x02DD, 0x02DB, 0x02C7
+};
+
+/* Returns the Macintosh Roman byte for a code point, or UINT32_MAX when the
+ * code point is not representable in that encoding. */
+static uint32_t mac_roman_from_unicode(uint32_t code) {
+    size_t index;
+    if (code < 0x80u) {
+        return code;
+    }
+    for (index = 0u; index < 128u; ++index) {
+        if ((uint32_t)mac_roman_high[index] == code) {
+            return (uint32_t)(0x80u + index);
+        }
+    }
+    return UINT32_MAX;
+}
+
+/* Maps one code through a single cmap subtable. Formats 0 (byte encoding),
+ * 4 (segment mapping) and 6 (trimmed table) are the ones real PDFs use for
+ * simple fonts; other formats are left for the next subtable. */
+static int glyph_gid_from_subtable(const uint8_t *font, size_t font_size,
+                                   size_t subtable, uint32_t code,
+                                   uint32_t *out_gid) {
+    int ok = 1;
+    uint16_t format;
+    if (subtable + 4u > font_size) {
+        return 0;
+    }
+    format = rd_u16(font, font_size, subtable, &ok);
+    if (!ok) {
+        return 0;
+    }
+    if (format == 0u) {
+        if (code > 255u || subtable + 6u + 256u > font_size) {
+            return 0;
+        }
+        *out_gid = font[subtable + 6u + (size_t)code];
+        return *out_gid != 0u;
+    }
+    if (format == 6u) {
+        uint16_t first;
+        uint16_t count;
+        size_t entry;
+        if (subtable + 10u > font_size) {
+            return 0;
+        }
+        first = rd_u16(font, font_size, subtable + 6u, &ok);
+        count = rd_u16(font, font_size, subtable + 8u, &ok);
+        if (!ok || code < (uint32_t)first || code - first >= (uint32_t)count) {
+            return 0;
+        }
+        entry = subtable + 10u + (size_t)(code - first) * 2u;
+        if (entry + 2u > font_size) {
+            return 0;
+        }
+        *out_gid = rd_u16(font, font_size, entry, &ok);
+        return ok && *out_gid != 0u;
+    }
+    if (format == 4u) {
+        uint16_t segment_count_x2 = rd_u16(font, font_size, subtable + 6u, &ok);
+        size_t segment_count = segment_count_x2 / 2u;
+        size_t ends = subtable + 14u;
+        size_t starts = ends + segment_count * 2u + 2u;
+        size_t deltas = starts + segment_count * 2u;
+        size_t ranges = deltas + segment_count * 2u;
+        size_t segment;
+        if (!ok || segment_count == 0u ||
+            ranges + segment_count * 2u > font_size) {
+            return 0;
+        }
+        for (segment = 0u; segment < segment_count; ++segment) {
+            uint16_t end = rd_u16(font, font_size, ends + segment * 2u, &ok);
+            uint16_t start;
+            uint16_t delta;
+            uint16_t range_offset;
+            if (!ok) {
+                return 0;
+            }
+            if (code > (uint32_t)end) {
+                continue;
+            }
+            start = rd_u16(font, font_size, starts + segment * 2u, &ok);
+            if (!ok) {
+                return 0;
+            }
+            if (code < (uint32_t)start) {
+                return 0;
+            }
+            delta = rd_u16(font, font_size, deltas + segment * 2u, &ok);
+            range_offset = rd_u16(font, font_size, ranges + segment * 2u, &ok);
+            if (!ok) {
+                return 0;
+            }
+            if (range_offset == 0u) {
+                *out_gid = ((uint32_t)code + delta) & 0xFFFFu;
+                return *out_gid != 0u;
+            }
+            {
+                size_t address = ranges + segment * 2u + range_offset +
+                                 (size_t)(code - start) * 2u;
+                uint32_t glyph;
+                if (address + 2u > font_size) {
+                    return 0;
+                }
+                glyph = rd_u16(font, font_size, address, &ok);
+                if (!ok || glyph == 0u) {
+                    return 0;
+                }
+                *out_gid = (glyph + delta) & 0xFFFFu;
+                return *out_gid != 0u;
+            }
+        }
+    }
+    return 0;
+}
+
 uint32_t qw_pdf_glyph_gid_for_code(const uint8_t *font, size_t font_size,
                                    uint32_t code) {
     size_t offset;
@@ -156,6 +293,7 @@ uint32_t qw_pdf_glyph_gid_for_code(const uint8_t *font, size_t font_size,
     int ok = 1;
     uint16_t record_count;
     size_t index;
+    int pass;
     if (!find_table(font, font_size, "cmap", &offset, &length)) {
         return 0u;
     }
@@ -163,79 +301,54 @@ uint32_t qw_pdf_glyph_gid_for_code(const uint8_t *font, size_t font_size,
     if (!ok) {
         return 0u;
     }
-    for (index = 0u; index < record_count; ++index) {
-        size_t record = offset + 4u + index * 8u;
-        uint16_t platform;
-        uint16_t encoding;
-        uint32_t subtable;
-        uint16_t format;
-        if (record + 8u > font_size) {
-            return 0u;
-        }
-        platform = rd_u16(font, font_size, record, &ok);
-        encoding = rd_u16(font, font_size, record + 2u, &ok);
-        subtable = offset + rd_u32(font, font_size, record + 4u, &ok);
-        if (!ok || ((platform != 3u || (encoding != 1u && encoding != 10u)) &&
-                    platform != 0u)) {
-            continue;
-        }
-        if ((size_t)subtable + 4u > font_size) {
-            continue;
-        }
-        format = rd_u16(font, font_size, subtable, &ok);
-        if (format == 4u) {
-            uint16_t segment_count_x2 =
-                rd_u16(font, font_size, subtable + 6u, &ok);
-            size_t segment_count = segment_count_x2 / 2u;
-            size_t ends = (size_t)subtable + 14u;
-            size_t starts = ends + segment_count * 2u + 2u;
-            size_t deltas = starts + segment_count * 2u;
-            size_t ranges = deltas + segment_count * 2u;
-            size_t segment;
-            if (!ok || ranges + segment_count * 2u > font_size) {
+    /* Unicode subtables win. The legacy Macintosh (and symbol) tables are only
+     * consulted when no Unicode subtable maps the code: fonts subset by older
+     * tooling carry nothing else, and ignoring them made their text vanish. */
+    for (pass = 0; pass < 2; ++pass) {
+        for (index = 0u; index < record_count; ++index) {
+            size_t record = offset + 4u + index * 8u;
+            uint16_t platform;
+            uint16_t encoding;
+            uint32_t subtable;
+            int unicode;
+            int legacy;
+            uint32_t gid = 0u;
+            if (record + 8u > font_size) {
+                return 0u;
+            }
+            platform = rd_u16(font, font_size, record, &ok);
+            encoding = rd_u16(font, font_size, record + 2u, &ok);
+            subtable = offset + rd_u32(font, font_size, record + 4u, &ok);
+            if (!ok) {
+                return 0u;
+            }
+            unicode = platform == 0u ||
+                      (platform == 3u && (encoding == 1u || encoding == 10u));
+            legacy = (platform == 1u && encoding == 0u) ||
+                     (platform == 3u && encoding == 0u);
+            if (pass == 0 ? !unicode : !legacy) {
                 continue;
             }
-            for (segment = 0u; segment < segment_count; ++segment) {
-                uint16_t end =
-                    rd_u16(font, font_size, ends + segment * 2u, &ok);
-                uint16_t start;
-                uint16_t delta;
-                uint16_t range_offset;
-                if (!ok) {
-                    break;
+            if (legacy) {
+                uint32_t mac;
+                /* Callers pass the character code first; fall back to the
+                 * code point translation for Macintosh-keyed tables. */
+                if (code <= 255u &&
+                    glyph_gid_from_subtable(font, font_size, subtable, code,
+                                            &gid)) {
+                    return gid;
                 }
-                if (code > end) {
-                    continue;
+                mac = mac_roman_from_unicode(code);
+                if (mac != UINT32_MAX && mac != code &&
+                    glyph_gid_from_subtable(font, font_size, subtable, mac,
+                                            &gid)) {
+                    return gid;
                 }
-                start = rd_u16(font, font_size, starts + segment * 2u, &ok);
-                if (!ok) {
-                    break;
-                }
-                if (code < start) {
-                    return 0u;
-                }
-                delta = rd_u16(font, font_size, deltas + segment * 2u, &ok);
-                range_offset =
-                    rd_u16(font, font_size, ranges + segment * 2u, &ok);
-                if (!ok) {
-                    return 0u;
-                }
-                if (range_offset == 0u) {
-                    return ((uint32_t)code + delta) & 0xFFFFu;
-                }
-                {
-                    size_t address = ranges + segment * 2u + range_offset +
-                                     (size_t)(code - start) * 2u;
-                    uint32_t glyph;
-                    if (address + 2u > font_size) {
-                        return 0u;
-                    }
-                    glyph = rd_u16(font, font_size, address, &ok);
-                    if (!ok || glyph == 0u) {
-                        return 0u;
-                    }
-                    return (glyph + delta) & 0xFFFFu;
-                }
+                continue;
+            }
+            if (glyph_gid_from_subtable(font, font_size, subtable, code,
+                                        &gid)) {
+                return gid;
             }
         }
     }

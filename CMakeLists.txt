@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(QuirewisePdf VERSION 0.15.0 LANGUAGES C)
+project(QuirewisePdf VERSION 0.16.0 LANGUAGES C)
 
 option(QUIREWISE_BUILD_SHARED "Build Quirewise libraries as shared libraries" OFF)
 
@@ -304,4 +304,3 @@ endif()
 if(QUIREWISE_BUILD_SHARED AND WIN32)
     set_target_properties(quirewise_pdf PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 endif()
-
