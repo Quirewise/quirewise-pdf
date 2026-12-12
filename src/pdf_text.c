@@ -127,6 +127,7 @@ typedef struct QwPdfExtractor {
     QwReport *report;
     const QwPdfPage *page;
     QwPdfObj *resources;
+    unsigned text_flags;
 
     QwPdfGState state;
     QwPdfGState stack[32];
@@ -1439,7 +1440,9 @@ static void qw_pdf_show_string(QwPdfExtractor *extractor, const uint8_t *data,
         char_advance += state->char_spacing;
         advance += char_advance;
         if (state->font_is_type3) {
-            qw_pdf_render_type3_glyph(extractor, code);
+            if ((extractor->text_flags & QW_PDF_TEXT_SKIP_GLYPH_IMAGES) == 0u) {
+                qw_pdf_render_type3_glyph(extractor, code);
+            }
             qw_pdf_matrix_translate(&state->text_matrix,
                                     char_advance * state->horizontal_scale /
                                         100.0,
@@ -1452,7 +1455,9 @@ static void qw_pdf_show_string(QwPdfExtractor *extractor, const uint8_t *data,
                 qw_pdf_cff_gid_for_name(state->font->cff_data,
                                         state->font->cff_size, glyph_name,
                                         &gid)) {
+                if ((extractor->text_flags & QW_PDF_TEXT_SKIP_GLYPH_IMAGES) == 0u) {
                 qw_pdf_render_cff_glyph(extractor, gid);
+            }
             }
             qw_pdf_matrix_translate(&state->text_matrix,
                                     char_advance * state->horizontal_scale /
@@ -1462,7 +1467,9 @@ static void qw_pdf_show_string(QwPdfExtractor *extractor, const uint8_t *data,
                    state->font->embed_size > 0u) {
             uint32_t gid = qw_pdf_glyph_gid_for_code(
                 state->font->embed_data, state->font->embed_size, code);
-            qw_pdf_render_ttf_glyph(extractor, gid);
+            if ((extractor->text_flags & QW_PDF_TEXT_SKIP_GLYPH_IMAGES) == 0u) {
+                qw_pdf_render_ttf_glyph(extractor, gid);
+            }
             qw_pdf_matrix_translate(&state->text_matrix,
                                     char_advance * state->horizontal_scale /
                                         100.0,
@@ -5246,8 +5253,12 @@ if (lexer->data[lexer->position] == '[') {
                              end - start, "inline");
 }
 
-int qw_pdf_extract_text(QwPdfDocument *document, const QwPdfPage *page,
-                        QwArena *arena, QwPdfPageText *text, QwReport *report) {
+static int qw_pdf_extract_text_impl(QwPdfDocument *document,
+                                   const QwPdfPage *page, QwArena *arena,
+                                   QwPdfPageText *text, unsigned flags,
+                                   QwReport *report) {
+    unsigned extract_flags = flags;
+    (void)extract_flags;
     QwPdfExtractor extractor;
     QwPdfContentLexer lexer;
     QwPdfOperand operands[64];
@@ -5263,6 +5274,7 @@ int qw_pdf_extract_text(QwPdfDocument *document, const QwPdfPage *page,
     extractor.report = report;
     extractor.page = page;
     extractor.resources = page->resources;
+    extractor.text_flags = flags;
     extractor.state.ctm = qw_pdf_matrix_identity();
     extractor.state.text_matrix = qw_pdf_matrix_identity();
     extractor.state.line_matrix = qw_pdf_matrix_identity();
@@ -5392,4 +5404,16 @@ int qw_pdf_extract_text(QwPdfDocument *document, const QwPdfPage *page,
     text->runs = extractor.runs;
     text->run_count = extractor.run_count;
     return QW_STATUS_OK;
+}
+
+int qw_pdf_extract_text_ex(QwPdfDocument *document, const QwPdfPage *page,
+                           QwArena *arena, QwPdfPageText *text,
+                           unsigned flags, QwReport *report) {
+    return qw_pdf_extract_text_impl(document, page, arena, text, flags,
+                                    report);
+}
+
+int qw_pdf_extract_text(QwPdfDocument *document, const QwPdfPage *page,
+                        QwArena *arena, QwPdfPageText *text, QwReport *report) {
+    return qw_pdf_extract_text_impl(document, page, arena, text, 0u, report);
 }

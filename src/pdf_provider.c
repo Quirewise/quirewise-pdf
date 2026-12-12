@@ -234,7 +234,12 @@ static int qw_pdf_read(const QwProvider *provider, QwSource *source,
             continue;
         }
         memset(&text, 0, sizeof(text));
-        status = qw_pdf_extract_text(document, page, arena, &text, report);
+        status = qw_pdf_extract_text_ex(
+            document, page, arena, &text,
+            (options != NULL && options->text_only)
+                ? QW_PDF_TEXT_SKIP_GLYPH_IMAGES
+                : 0u,
+            report);
         if (status != QW_STATUS_OK) {
             qw_pdf_close(document);
             return status;

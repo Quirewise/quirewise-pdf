@@ -268,9 +268,21 @@ const uint8_t *qw_pdf_stream_raw(QwPdfDocument *document, QwPdfObj *stream,
 QwPdfObj *qw_pdf_stream_dict_get(QwPdfDocument *document, QwPdfObj *stream,
                                  const char *key);
 
+/* Extraction flags for qw_pdf_extract_text_ex(). */
+enum {
+    /* Do not rasterise Type3 glyphs into image runs. Text runs are unaffected,
+     * so text-only consumers skip tens of thousands of tiny PNGs. */
+    QW_PDF_TEXT_SKIP_GLYPH_IMAGES = 1u << 0
+};
+
 /* Extracts positioned text and image placeholders for one page. */
 int qw_pdf_extract_text(QwPdfDocument *document, const QwPdfPage *page,
                         QwArena *arena, QwPdfPageText *text, QwReport *report);
+
+/* Same as qw_pdf_extract_text with explicit flags (0 = current behaviour). */
+int qw_pdf_extract_text_ex(QwPdfDocument *document, const QwPdfPage *page,
+                           QwArena *arena, QwPdfPageText *text,
+                           unsigned flags, QwReport *report);
 
 /* Arena helpers shared by the parser. */
 char *qw_pdf_arena_strndup(QwArena *arena, const char *text, size_t length);
