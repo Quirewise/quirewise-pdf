@@ -93,6 +93,7 @@ typedef struct QwPdfDocument {
     int repair_level;
     QwReport *report;
     void *font_cache;
+    void *cmap_cache;
 
     QwPdfObj **objects;
     size_t object_capacity;

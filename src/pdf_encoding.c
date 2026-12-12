@@ -1244,6 +1244,38 @@ static int qw_pdf_encoding_codepoint(const QwPdfEncoding *encoding,
     return (int)encoding->codepoint[code];
 }
 
+typedef struct QwPdfCmapCacheEntry {
+    QwPdfObj *font;
+    QwPdfCMap *cmap;
+    struct QwPdfCmapCacheEntry *next;
+} QwPdfCmapCacheEntry;
+
+static QwPdfCMap *qw_pdf_cached_font_cmap(QwPdfDocument *document,
+                                          QwPdfObj *font) {
+    QwPdfCmapCacheEntry *entry =
+        (QwPdfCmapCacheEntry *)document->cmap_cache;
+    while (entry != NULL) {
+        if (entry->font == font) {
+            return entry->cmap;
+        }
+        entry = entry->next;
+    }
+    return NULL;
+}
+
+static void qw_pdf_store_font_cmap(QwPdfDocument *document, QwPdfObj *font,
+                                   QwPdfCMap *cmap) {
+    QwPdfCmapCacheEntry *entry = (QwPdfCmapCacheEntry *)qw_arena_zalloc(
+        document->arena, sizeof(*entry), sizeof(void *));
+    if (entry == NULL) {
+        return;
+    }
+    entry->font = font;
+    entry->cmap = cmap;
+    entry->next = (QwPdfCmapCacheEntry *)document->cmap_cache;
+    document->cmap_cache = entry;
+}
+
 QwStatus qw_pdf_font_code_unicode(QwPdfDocument *document, QwPdfObj *font,
                                   uint32_t code, uint32_t *out_codepoint) {
     QwPdfObj *encoding;
@@ -1261,16 +1293,25 @@ QwStatus qw_pdf_font_code_unicode(QwPdfDocument *document, QwPdfObj *font,
     to_unicode = qw_pdf_resolve(
         document, qw_pdf_dict_get(document, font, "ToUnicode"));
     if (to_unicode != NULL && to_unicode->kind == QW_PDF_STREAM) {
-        QwBuffer buffer;
-        QwError error;
-        qw_error_clear(&error);
-        qw_buffer_init(&buffer);
-        if (qw_pdf_stream_decode(document, to_unicode, &buffer, &error) ==
-            QW_STATUS_OK) {
-            QwPdfCMap *cmap = NULL;
-            if (qw_pdf_cmap_parse(document->arena, buffer.data, buffer.size,
-                                  &cmap) == QW_STATUS_OK &&
-                cmap != NULL) {
+        QwPdfCMap *cmap = qw_pdf_cached_font_cmap(document, font);
+        if (cmap == NULL) {
+            QwBuffer buffer;
+            QwError error;
+            qw_error_clear(&error);
+            qw_buffer_init(&buffer);
+            if (qw_pdf_stream_decode(document, to_unicode, &buffer, &error) ==
+                QW_STATUS_OK) {
+                QwPdfCMap *parsed = NULL;
+                if (qw_pdf_cmap_parse(document->arena, buffer.data,
+                                      buffer.size, &parsed) == QW_STATUS_OK &&
+                    parsed != NULL) {
+                    qw_pdf_store_font_cmap(document, font, parsed);
+                    cmap = parsed;
+                }
+            }
+            qw_buffer_free(&buffer);
+        }
+        if (cmap != NULL) {
                 uint8_t one = (uint8_t)code;
                 QwBuffer text;
                 qw_buffer_init(&text);
@@ -1288,14 +1329,11 @@ QwStatus qw_pdf_font_code_unicode(QwPdfDocument *document, QwPdfObj *font,
                     if (cp != 0xFFFDu) {
                         *out_codepoint = cp;
                         qw_buffer_free(&text);
-                        qw_buffer_free(&buffer);
                         return QW_STATUS_OK;
                     }
                 }
                 qw_buffer_free(&text);
-            }
         }
-        qw_buffer_free(&buffer);
     }
     encoding = qw_pdf_resolve(document,
                               qw_pdf_dict_get(document, font, "Encoding"));
