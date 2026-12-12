@@ -1404,18 +1404,6 @@ static int qw_pdf_stream_decode_impl(QwPdfDocument *document,
                                      int cache, const uint8_t *provided,
                                      size_t provided_size, QwBuffer *out,
                                      QwError *error) {
-    if (getenv("QW_ARENA_TRACE") != NULL) {
-        uintptr_t caller = (uintptr_t)__builtin_return_address(0);
-#if defined(_WIN32)
-        uintptr_t base = (uintptr_t)GetModuleHandleA(NULL);
-        fprintf(stderr, "DEC caller=0x%llx stream=%p\n",
-                (unsigned long long)(caller - base), (void *)stream);
-#else
-        fprintf(stderr, "DEC caller=%p stream=%p\n", (void *)caller,
-                (void *)stream);
-#endif
-    }
-
     QwPdfObj *length_object;
     size_t length = 0;
     QwBuffer raw;
@@ -1605,15 +1593,6 @@ static int qw_pdf_stream_decode_impl(QwPdfDocument *document,
 
 int qw_pdf_stream_decode(QwPdfDocument *document, QwPdfObj *stream,
                          QwBuffer *out, QwError *error) {
-    if (getenv("QW_ARENA_TRACE") != NULL) {
-        uintptr_t caller = (uintptr_t)__builtin_return_address(0);
-#if defined(_WIN32)
-        uintptr_t base = (uintptr_t)GetModuleHandleA(NULL);
-        fprintf(stderr, "DECWRAP caller=0x%llx stream=%p\n",
-                (unsigned long long)(caller - base), (void *)stream);
-#endif
-    }
-
     return qw_pdf_stream_decode_impl(document, stream, 0u, 1, NULL, 0u, out,
                                      error);
 }

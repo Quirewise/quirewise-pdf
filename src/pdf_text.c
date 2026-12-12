@@ -285,9 +285,42 @@ static int qw_pdf_read_literal(QwPdfContentLexer *lexer, uint8_t **out,
     size_t used = 0;
     int nesting = 1;
 
-    data = (uint8_t *)qw_arena_alloc(lexer->arena, lexer->size + 1u, 1);
-    if (data == NULL) {
-        return 0;
+    {
+        /* Bound the string by scanning to its closing parenthesis first: the
+         * decoded form is never longer than the source slice, so a whole-
+         * content allocation per literal is unnecessary (and made text
+         * extraction quadratic for large pages). */
+        size_t scan = lexer->position + 1u;
+        int depth = 1;
+        while (scan < lexer->size && depth > 0) {
+            uint8_t c = lexer->data[scan++];
+            if (c == '\\') {
+                if (scan < lexer->size) {
+                    uint8_t escape = lexer->data[scan++];
+                    if (escape >= '0' && escape <= '7') {
+                        int digits = 1;
+                        while (digits < 3 && scan < lexer->size &&
+                               lexer->data[scan] >= '0' &&
+                               lexer->data[scan] <= '7') {
+                            scan++;
+                            digits++;
+                        }
+                    }
+                }
+                continue;
+            }
+            if (c == '(') {
+                depth++;
+            } else if (c == ')') {
+                depth--;
+            }
+        }
+        data = (uint8_t *)qw_arena_alloc(
+            lexer->arena, (scan > lexer->position ? scan - lexer->position : 1u) + 1u,
+            1);
+        if (data == NULL) {
+            return 0;
+        }
     }
     lexer->position++; /* '(' */
     while (lexer->position < lexer->size) {
