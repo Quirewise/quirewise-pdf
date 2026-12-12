@@ -251,6 +251,11 @@ static int qw_pdf_read(const QwProvider *provider, QwSource *source,
             qw_pdf_close(document);
             return QW_STATUS_ERR_OUT_OF_MEMORY;
         }
+        if (qw_fixed_page_reserve_blocks(fixed_page, text.run_count) !=
+            QW_STATUS_OK) {
+            qw_pdf_close(document);
+            return QW_STATUS_ERR_OUT_OF_MEMORY;
+        }
         for (run_index = 0; run_index < text.run_count; run_index++) {
             const QwPdfTextRun *run = &text.runs[run_index];
             QwBBox bbox = run->bbox;
