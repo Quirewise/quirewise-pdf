@@ -236,7 +236,8 @@ static int qw_pdf_read(const QwProvider *provider, QwSource *source,
         memset(&text, 0, sizeof(text));
         status = qw_pdf_extract_text_ex(
             document, page, arena, &text,
-            (options != NULL && options->text_only)
+            (options != NULL &&
+             (options->text_only || options->skip_glyph_images))
                 ? QW_PDF_TEXT_SKIP_GLYPH_IMAGES
                 : 0u,
             report);
