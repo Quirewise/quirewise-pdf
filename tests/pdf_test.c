@@ -304,6 +304,36 @@ static void check_tounicode(void) {
     qw_report_destroy(report);
 }
 
+/* Uncompressed catalog, compressed page tree, implicit /Index [0 6]. */
+static void check_implicit_index(void) {
+    static const unsigned char data[] =
+        "%PDF-1.6\n"
+        "1 0 obj\n"
+        "<</Type/Catalog/Pages 2 0 R>>\n"
+        "endobj\n"
+        "4 0 obj\n"
+        "<</Type/ObjStm/N 2/First 9/Length 94>>\n"
+        "stream\n"
+        "2 0 3 36 <</Type/Pages/Count 1/Kids[3 0 R]>> <</Type/Page/Parent 2 0 R/MediaBox[0 0 123 456]>>\n"
+        "endstream\n"
+        "endobj\n"
+        "5 0 obj\n"
+        "<</Type/XRef/Size 6/Root 1 0 R/W[1 2 1]/Length 24>>\n"
+        "stream\n"
+        "\x00\x00\x00\xff\x01\x00\x09\x00\x02\x00\x04\x00\x02\x00\x04\x01\x01\x00\x36\x00\x01\x00\xdc\x00"
+        "\nendstream\nendobj\nstartxref\n220\n%%EOF\n";
+    QwReport *report = qw_report_create();
+    int status = 0;
+    QwDocument *doc = read_pdf(data, sizeof(data) - 1, QW_REPAIR_NONE, report, &status);
+    CHECK(status == QW_STATUS_OK && doc != NULL);
+    if (doc != NULL) {
+        const QwFixedView *fixed = qw_document_fixed(doc);
+        CHECK(fixed != NULL && fixed->page_count == 1 && fixed->pages[0].width == 123);
+        qw_document_free(doc);
+    }
+    qw_report_destroy(report);
+}
+
 static void check_xref_stream(void) {
     QwReport *report = qw_report_create();
     QwDocument *document;
@@ -429,6 +459,7 @@ int main(void) {
     check_convert_to_text();
     check_page_break_and_columns();
     check_tounicode();
+    check_implicit_index();
     check_xref_stream();
     check_repair();
     check_encrypted();

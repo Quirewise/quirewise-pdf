@@ -2026,8 +2026,6 @@ static int qw_pdf_parse_xref_stream(QwPdfDocument *document, QwPdfObj *stream) {
     size_t widths[3] = {0, 0, 0};
     size_t row_width = 0;
     size_t count = 0;
-    size_t start = 0;
-    size_t position = 0;
     size_t i;
     int status;
 
@@ -2056,88 +2054,48 @@ static int qw_pdf_parse_xref_stream(QwPdfDocument *document, QwPdfObj *stream) {
     }
     count = decoded.size / row_width;
     index_object = qw_pdf_stream_dict_get(document, stream, "Index");
-    if (index_object != NULL && index_object->kind == QW_PDF_ARRAY) {
-        size_t pairs = index_object->value.array.count / 2u;
+    /* An omitted /Index is equivalent to [0 /Size]. Both forms must
+     * preserve type 2 entries, even if the catalog itself is uncompressed. */
+    {
+        int indexed = index_object != NULL && index_object->kind == QW_PDF_ARRAY;
+        size_t pairs = indexed ? index_object->value.array.count / 2u : 1u;
         size_t entity = 0;
         for (i = 0; i < pairs; i++) {
-            size_t entity_start = (size_t)qw_pdf_obj_int(
-                document, qw_pdf_array_get(document, index_object, i * 2u), 0);
-            size_t entity_count = (size_t)qw_pdf_obj_int(
-                document, qw_pdf_array_get(document, index_object, i * 2u + 1u), 0);
+            size_t first = indexed ? (size_t)qw_pdf_obj_int(
+                document, qw_pdf_array_get(document, index_object, i * 2u), 0) : 0;
+            size_t entries = indexed ? (size_t)qw_pdf_obj_int(
+                document, qw_pdf_array_get(document, index_object, i * 2u + 1u), 0)
+                : (size_t)qw_pdf_obj_int(document,
+                    qw_pdf_stream_dict_get(document, stream, "Size"), (long long)count);
             size_t j;
-            for (j = 0; j < entity_count && entity < count; j++, entity++) {
-                size_t number = entity_start + j;
-                size_t type = entity;
-                size_t offset;
-                size_t field = position + row_width * entity;
-                if (widths[0] > 0) {
-                    type = 0;
-                    {
-                        size_t k;
-                        for (k = 0; k < widths[0]; k++) {
-                            type = type * 256u + decoded.data[field + k];
-                        }
-                    }
-                } else {
-                    type = 1;
+            for (j = 0; j < entries && entity < count; j++, entity++) {
+                size_t number = first + j;
+                size_t type = widths[0] == 0 ? 1u : 0u;
+                size_t offset = 0;
+                size_t field = entity * row_width;
+                size_t k;
+                for (k = 0; k < widths[0]; k++) {
+                    type = type * 256u + decoded.data[field++];
                 }
-                offset = 0;
-                {
-                    size_t k;
-                    for (k = 0; k < widths[1]; k++) {
-                        offset = offset * 256u + decoded.data[field + widths[0] + k];
-                    }
+                for (k = 0; k < widths[1]; k++) {
+                    offset = offset * 256u + decoded.data[field++];
                 }
-                if (qw_pdf_ensure_xref(document, number) != QW_STATUS_OK) {
-                    continue;
-                }
-                if (document->xref[number].type != 0) {
+                if (qw_pdf_ensure_xref(document, number) != QW_STATUS_OK ||
+                    document->xref[number].type != 0) {
                     continue;
                 }
                 if (type == 1 && offset > 0) {
                     document->xref[number].type = 1;
                     document->xref[number].offset = offset;
                 } else if (type == 2) {
-                    size_t stream_number = 0;
                     size_t object_index = 0;
-                    size_t k;
-                    for (k = 0; k < widths[1]; k++) {
-                        stream_number =
-                            stream_number * 256u +
-                            decoded.data[field + widths[0] + k];
-                    }
                     for (k = 0; k < widths[2]; k++) {
-                        object_index =
-                            object_index * 256u +
-                            decoded.data[field + widths[0] + widths[1] + k];
+                        object_index = object_index * 256u + decoded.data[field++];
                     }
                     document->xref[number].type = 2;
-                    document->xref[number].stream = stream_number;
+                    document->xref[number].stream = offset;
                     document->xref[number].index = object_index;
                 }
-            }
-        }
-        (void)start;
-        qw_buffer_free(&decoded);
-        return QW_STATUS_OK;
-    }
-    start = 0;
-    for (i = 0; i < count; i++) {
-        size_t type = 1;
-        size_t offset = 0;
-        size_t field = i * row_width;
-        size_t k;
-        for (k = 0; k < widths[0]; k++) {
-            type = (type == 1 ? 0 : type) * 256u + decoded.data[field + k];
-        }
-        for (k = 0; k < widths[1]; k++) {
-            offset = offset * 256u + decoded.data[field + widths[0] + k];
-        }
-        if (type == 1 && offset > 0) {
-            if (qw_pdf_ensure_xref(document, start + i) == QW_STATUS_OK &&
-                document->xref[start + i].type == 0) {
-                document->xref[start + i].type = 1;
-                document->xref[start + i].offset = offset;
             }
         }
     }
