@@ -11,16 +11,11 @@
 #include "pdf_encoding.h"
 #include "quirewise/pdf/internal/pdf_internal.h"
 #include "pdf_filter.h"
+#include "pdf_object_private.h"
 
 /* ---------------------------------------------------------------- model -- */
 
-typedef struct QwPdfLexer {
-    QwPdfDocument *document;
-    size_t position;
-    int depth;
-} QwPdfLexer;
 
-static int qw_pdf_ensure_object(QwPdfDocument *document, size_t number);
 static int qw_pdf_load_one_object_stream(QwPdfDocument *document,
                                          size_t stream_number);
 
@@ -95,7 +90,7 @@ static int qw_pdf_is_delimiter(uint8_t c) {
     }
 }
 
-static int qw_pdf_is_regular(uint8_t c) {
+QW_PDF_LOCAL int qw_pdf_is_regular(uint8_t c) {
     return !qw_pdf_is_whitespace(c) && !qw_pdf_is_delimiter(c);
 }
 
@@ -112,7 +107,7 @@ QW_PDF_FILTER_LOCAL int qw_pdf_hex_value(uint8_t c) {
     return -1;
 }
 
-static void qw_pdf_skip_whitespace(QwPdfLexer *lexer) {
+QW_PDF_LOCAL void qw_pdf_skip_whitespace(QwPdfLexer *lexer) {
     QwPdfDocument *document = lexer->document;
     while (lexer->position < document->size) {
         uint8_t c = document->data[lexer->position];
@@ -132,7 +127,7 @@ static void qw_pdf_skip_whitespace(QwPdfLexer *lexer) {
     }
 }
 
-static int qw_pdf_match_keyword(QwPdfLexer *lexer, const char *keyword) {
+QW_PDF_LOCAL int qw_pdf_match_keyword(QwPdfLexer *lexer, const char *keyword) {
     QwPdfDocument *document = lexer->document;
     size_t length = strlen(keyword);
     if (lexer->position + length > document->size) {
@@ -165,7 +160,7 @@ static int qw_pdf_read_token(QwPdfLexer *lexer, char *out, size_t capacity) {
     return used > 0;
 }
 
-static int qw_pdf_parse_integer(QwPdfLexer *lexer, long long *out) {
+QW_PDF_LOCAL int qw_pdf_parse_integer(QwPdfLexer *lexer, long long *out) {
     QwPdfDocument *document = lexer->document;
     size_t start = lexer->position;
     int negative = 0;
@@ -633,7 +628,7 @@ static QwPdfObj *qw_pdf_parse_value(QwPdfLexer *lexer, int depth) {
 
 /* ------------------------------------------------------------- xref I/O -- */
 
-static int qw_pdf_ensure_objects(QwPdfDocument *document, size_t number) {
+QW_PDF_LOCAL int qw_pdf_ensure_objects(QwPdfDocument *document, size_t number) {
     size_t capacity;
     QwPdfObj **grown;
     if (number < document->object_capacity) {
@@ -660,7 +655,7 @@ static int qw_pdf_ensure_objects(QwPdfDocument *document, size_t number) {
     return QW_STATUS_OK;
 }
 
-static int qw_pdf_ensure_xref(QwPdfDocument *document, size_t number) {
+QW_PDF_LOCAL int qw_pdf_ensure_xref(QwPdfDocument *document, size_t number) {
     size_t capacity;
     QwPdfXrefEntry *grown;
     if (number < document->xref_capacity) {
@@ -687,7 +682,7 @@ static int qw_pdf_ensure_xref(QwPdfDocument *document, size_t number) {
     return QW_STATUS_OK;
 }
 
-static int qw_pdf_parse_indirect(QwPdfDocument *document, size_t offset) {
+QW_PDF_LOCAL int qw_pdf_parse_indirect(QwPdfDocument *document, size_t offset) {
     QwPdfLexer lexer;
     long long number = 0;
     long long generation = 0;
@@ -781,7 +776,7 @@ static int qw_pdf_parse_indirect(QwPdfDocument *document, size_t offset) {
 }
 
 /* Parses a classic xref section at `offset`; returns the trailer dict. */
-static QwPdfObj *qw_pdf_parse_xref_section(QwPdfDocument *document,
+QW_PDF_LOCAL QwPdfObj *qw_pdf_parse_xref_section(QwPdfDocument *document,
                                            size_t offset, int depth) {
     QwPdfLexer lexer;
     QwPdfObj *trailer = NULL;
@@ -906,7 +901,7 @@ QwPdfObj *qw_pdf_array_get(QwPdfDocument *document, QwPdfObj *array,
     return qw_pdf_resolve(document, array->value.array.items[index]);
 }
 
-static int qw_pdf_ensure_object(QwPdfDocument *document, size_t number) {
+QW_PDF_LOCAL int qw_pdf_ensure_object(QwPdfDocument *document, size_t number) {
     if (document == NULL) {
         return 0;
     }
@@ -1052,353 +1047,6 @@ const char *qw_pdf_string_text(QwPdfDocument *document, QwPdfObj *object) {
     return result;
 }
 
-/* ------------------------------------------------------------- pages ----- */
-
-static int qw_pdf_push_page(QwPdfDocument *document, QwPdfPage *page) {
-    if (document->page_count == document->page_capacity) {
-        size_t capacity = document->page_capacity ? document->page_capacity * 2u : 16u;
-        QwPdfPage *grown = (QwPdfPage *)qw_arena_zalloc(
-            document->arena, capacity * sizeof(QwPdfPage), sizeof(void *));
-        if (grown == NULL) {
-            return QW_STATUS_ERR_OUT_OF_MEMORY;
-        }
-        if (document->pages != NULL) {
-            memcpy(grown, document->pages,
-                   document->page_count * sizeof(QwPdfPage));
-        }
-        document->pages = grown;
-        document->page_capacity = capacity;
-    }
-    document->pages[document->page_count++] = *page;
-    return QW_STATUS_OK;
-}
-
-static int qw_pdf_append_content(QwPdfDocument *document, QwPdfObj *contents,
-                                 QwBuffer *out) {
-    QwBuffer decoded;
-    QwError error;
-    int status;
-
-    contents = qw_pdf_resolve(document, contents);
-    if (contents == NULL) {
-        return QW_STATUS_OK;
-    }
-    qw_error_clear(&error);
-    if (contents->kind == QW_PDF_STREAM) {
-        qw_buffer_init(&decoded);
-        status = qw_pdf_stream_decode(document, contents, &decoded, &error);
-        if (status != QW_STATUS_OK) {
-            qw_buffer_free(&decoded);
-            if (status == QW_STATUS_ERR_UNSUPPORTED && document->report != NULL) {
-                qw_report_add_warning(document->report, "pdf/content_filter",
-                                      "a page content stream uses an unsupported filter",
-                                      NULL);
-            }
-            return status == QW_STATUS_ERR_UNSUPPORTED ? QW_STATUS_OK : status;
-        }
-        if (qw_buffer_append(out, decoded.data, decoded.size) != QW_STATUS_OK) {
-            qw_buffer_free(&decoded);
-            return QW_STATUS_ERR_OUT_OF_MEMORY;
-        }
-        qw_buffer_free(&decoded);
-        qw_buffer_append_byte(out, '\n');
-        return QW_STATUS_OK;
-    }
-    if (contents->kind == QW_PDF_ARRAY) {
-        size_t i;
-        for (i = 0; i < contents->value.array.count; i++) {
-            status = qw_pdf_append_content(document,
-                                           contents->value.array.items[i], out);
-            if (status != QW_STATUS_OK) {
-                return status;
-            }
-        }
-    }
-    return QW_STATUS_OK;
-}
-
-static int qw_pdf_collect_pages(QwPdfDocument *document, QwPdfObj *node,
-                                QwPdfObj *inherited_media,
-                                QwPdfObj *inherited_crop,
-                                QwPdfObj *inherited_resources,
-                                long long inherited_rotate, int depth) {
-    QwPdfObj *type;
-    QwPdfObj *kids;
-    QwPdfObj *media = inherited_media;
-    QwPdfObj *crop = inherited_crop;
-    QwPdfObj *resources = inherited_resources;
-    long long rotate = inherited_rotate;
-
-    node = qw_pdf_resolve(document, node);
-    if (node == NULL || node->kind != QW_PDF_DICT || depth > 64) {
-        return QW_STATUS_OK;
-    }
-    if (document->limits.max_pages > 0 &&
-        document->page_count >= document->limits.max_pages) {
-        return QW_STATUS_ERR_RESOURCE_LIMIT;
-    }
-    type = qw_pdf_dict_get(document, node, "Type");
-    {
-        const char *type_name = qw_pdf_obj_name(document, type);
-        QwPdfObj *local;
-        local = qw_pdf_dict_get(document, node, "MediaBox");
-        if (local != NULL) {
-            media = local;
-        }
-        local = qw_pdf_dict_get(document, node, "CropBox");
-        if (local != NULL) {
-            crop = local;
-        }
-        local = qw_pdf_dict_get(document, node, "Resources");
-        if (local != NULL) {
-            resources = local;
-        }
-        local = qw_pdf_dict_get(document, node, "Rotate");
-        if (local != NULL) {
-            rotate = qw_pdf_obj_int(document, local, rotate);
-        }
-        if (type_name != NULL && strcmp(type_name, "Page") == 0) {
-            QwPdfPage page;
-            QwPdfObj *box[4];
-            size_t i;
-            memset(&page, 0, sizeof(page));
-            page.dict = node;
-            page.resources = resources;
-            page.rotate = (int)rotate;
-            page.media_x0 = 0;
-            page.media_y0 = 0;
-            page.media_x1 = 612;
-            page.media_y1 = 792;
-            if (media != NULL && media->kind == QW_PDF_ARRAY &&
-                media->value.array.count == 4) {
-                for (i = 0; i < 4; i++) {
-                    box[i] = qw_pdf_array_get(document, media, i);
-                }
-                page.media_x0 = qw_pdf_obj_number(document, box[0], 0);
-                page.media_y0 = qw_pdf_obj_number(document, box[1], 0);
-                page.media_x1 = qw_pdf_obj_number(document, box[2], 612);
-                page.media_y1 = qw_pdf_obj_number(document, box[3], 792);
-            }
-            /* The CropBox is the visible page rectangle when it is present
-             * (matching MuPDF's page geometry). */
-            if (crop != NULL && crop->kind == QW_PDF_ARRAY &&
-                crop->value.array.count == 4) {
-                double crop_x0;
-                double crop_y0;
-                double crop_x1;
-                double crop_y1;
-                for (i = 0; i < 4; i++) {
-                    box[i] = qw_pdf_array_get(document, crop, i);
-                }
-                crop_x0 = qw_pdf_obj_number(document, box[0], page.media_x0);
-                crop_y0 = qw_pdf_obj_number(document, box[1], page.media_y0);
-                crop_x1 = qw_pdf_obj_number(document, box[2], page.media_x1);
-                crop_y1 = qw_pdf_obj_number(document, box[3], page.media_y1);
-                if (crop_x1 > crop_x0 && crop_y1 > crop_y0) {
-                    page.has_crop = 1;
-                    page.crop_x0 = crop_x0;
-                    page.crop_y0 = crop_y0;
-                    page.crop_x1 = crop_x1;
-                    page.crop_y1 = crop_y1;
-                }
-            }
-            qw_buffer_init(&page.content);
-            /* While a document is locked its streams are still encrypted:
-             * geometry stays readable, content does not. */
-            if (!document->encrypted || qw_pdf_crypt_ready(document)) {
-                if (qw_pdf_append_content(
-                        document, qw_pdf_dict_get(document, node, "Contents"),
-                        &page.content) != QW_STATUS_OK) {
-                    qw_buffer_free(&page.content);
-                    return QW_STATUS_ERR_FORMAT;
-                }
-            }
-            {
-                int push_status = qw_pdf_push_page(document, &page);
-                if (push_status != QW_STATUS_OK) {
-                    qw_buffer_free(&page.content);
-                }
-                return push_status;
-            }
-        }
-        kids = qw_pdf_dict_get(document, node, "Kids");
-        if (kids != NULL && kids->kind == QW_PDF_ARRAY) {
-            size_t i;
-            for (i = 0; i < kids->value.array.count; i++) {
-                int status = qw_pdf_collect_pages(
-                    document, kids->value.array.items[i], media, crop,
-                    resources, rotate, depth + 1);
-                if (status != QW_STATUS_OK) {
-                    return status;
-                }
-            }
-        }
-    }
-    return QW_STATUS_OK;
-}
-
-/* -------------------------------------------------------------- repair --- */
-
-/* R3: rebuild the page list from orphan /Type /Page objects. */
-static int qw_pdf_rebuild_page_tree(QwPdfDocument *document) {
-    size_t i;
-    size_t added = 0;
-    for (i = 0; i < document->object_capacity; i++) {
-        QwPdfObj *object = document->objects[i];
-        QwPdfObj *type;
-        QwPdfPage page;
-        QwPdfObj *box[4];
-        size_t b;
-        const char *type_name;
-        if (object == NULL || object->kind != QW_PDF_DICT) {
-            continue;
-        }
-        type = qw_pdf_dict_get(document, object, "Type");
-        type_name = qw_pdf_obj_name(document, type);
-        if (type_name == NULL || strcmp(type_name, "Page") != 0) {
-            continue;
-        }
-        memset(&page, 0, sizeof(page));
-        page.dict = object;
-        page.resources = qw_pdf_dict_get(document, object, "Resources");
-        if (page.resources == NULL && document->root != NULL) {
-            page.resources = qw_pdf_dict_get(document, document->root, "Resources");
-        }
-        page.media_x0 = 0;
-        page.media_y0 = 0;
-        page.media_x1 = 612;
-        page.media_y1 = 792;
-        {
-            QwPdfObj *media = qw_pdf_dict_get(document, object, "MediaBox");
-            if (media != NULL && media->kind == QW_PDF_ARRAY &&
-                media->value.array.count == 4) {
-                for (b = 0; b < 4; b++) {
-                    box[b] = qw_pdf_array_get(document, media, b);
-                }
-                page.media_x0 = qw_pdf_obj_number(document, box[0], 0);
-                page.media_y0 = qw_pdf_obj_number(document, box[1], 0);
-                page.media_x1 = qw_pdf_obj_number(document, box[2], 612);
-                page.media_y1 = qw_pdf_obj_number(document, box[3], 792);
-            }
-        }
-        {
-            QwPdfObj *rotate = qw_pdf_dict_get(document, object, "Rotate");
-            page.rotate = (int)qw_pdf_obj_int(document, rotate, 0);
-        }
-        qw_buffer_init(&page.content);
-        if (qw_pdf_append_content(document,
-                                  qw_pdf_dict_get(document, object, "Contents"),
-                                  &page.content) != QW_STATUS_OK) {
-            qw_buffer_free(&page.content);
-            continue;
-        }
-        if (qw_pdf_push_page(document, &page) != QW_STATUS_OK) {
-            qw_buffer_free(&page.content);
-            break;
-        }
-        added++;
-    }
-    if (added == 0) {
-        return 0;
-    }
-    if (document->report != NULL) {
-        char detail[128];
-        snprintf(detail, sizeof(detail),
-                 "rebuilt the page tree from %llu orphan page object(s)",
-                 (unsigned long long)added);
-        qw_report_add_warning(document->report, "pdf/pages_rebuilt", detail,
-                              NULL);
-        qw_report_add_repair_action(document->report, QW_REPAIR_R3,
-                                    QW_DAMAGE_STRUCTURE,
-                                    "pdf/rebuild_page_tree", detail, 0.8, 1);
-    }
-    return 1;
-}
-
-
-static int qw_pdf_scan_objects(QwPdfDocument *document) {
-    size_t i;
-    size_t found = 0;
-    for (i = 0; i + 8u < document->size; i++) {
-        size_t cursor = i;
-        long long number = 0;
-        long long generation = 0;
-        int digits = 0;
-        if (document->data[cursor] < '0' || document->data[cursor] > '9') {
-            continue;
-        }
-        if (cursor > 0 && qw_pdf_is_regular(document->data[cursor - 1u])) {
-            continue;
-        }
-        while (cursor < document->size && document->data[cursor] >= '0' &&
-               document->data[cursor] <= '9' && digits < 10) {
-            number = number * 10 + (document->data[cursor] - '0');
-            cursor++;
-            digits++;
-        }
-        if (digits == 0 || cursor >= document->size ||
-            !qw_pdf_is_whitespace(document->data[cursor])) {
-            continue;
-        }
-        {
-            QwPdfLexer lexer;
-            lexer.document = document;
-            lexer.position = cursor;
-            lexer.depth = 0;
-            qw_pdf_skip_whitespace(&lexer);
-            if (!qw_pdf_parse_integer(&lexer, &generation)) {
-                continue;
-            }
-            qw_pdf_skip_whitespace(&lexer);
-            if (!qw_pdf_match_keyword(&lexer, "obj")) {
-                continue;
-            }
-            if (number < 0 || (size_t)number > 2000000) {
-                continue;
-            }
-            if (qw_pdf_ensure_objects(document, (size_t)number) != QW_STATUS_OK ||
-                qw_pdf_ensure_xref(document, (size_t)number) != QW_STATUS_OK) {
-                return QW_STATUS_ERR_OUT_OF_MEMORY;
-            }
-            if (document->objects[number] == NULL) {
-                if (qw_pdf_parse_indirect(document, i) == QW_STATUS_OK) {
-                    found++;
-                    document->xref[number].type = 1;
-                    document->xref[number].offset = i;
-                }
-            }
-            i = cursor;
-        }
-    }
-    document->repaired_objects = found;
-    return found > 0 ? QW_STATUS_OK : QW_STATUS_ERR_FORMAT;
-}
-
-/* --------------------------------------------------------------- open ---- */
-
-static size_t qw_pdf_find_startxref(QwPdfDocument *document) {
-    size_t start = document->size > 4096u ? document->size - 4096u : 0;
-    size_t position = document->size;
-    while (position > start) {
-        position--;
-        if (position + 9u <= document->size &&
-            memcmp(document->data + position, "startxref", 9u) == 0) {
-            QwPdfLexer lexer;
-            long long offset = 0;
-            lexer.document = document;
-            lexer.position = position + 9u;
-            lexer.depth = 0;
-            qw_pdf_skip_whitespace(&lexer);
-            if (qw_pdf_parse_integer(&lexer, &offset) && offset >= 0) {
-                return (size_t)offset;
-            }
-            return (size_t)-1;
-        }
-    }
-    return (size_t)-1;
-}
-
-
 static int qw_pdf_parse_xref_stream(QwPdfDocument *document, QwPdfObj *stream) {
     QwPdfObj *lengths;
     QwPdfObj *index_object;
@@ -1484,7 +1132,7 @@ static int qw_pdf_parse_xref_stream(QwPdfDocument *document, QwPdfObj *stream) {
     return QW_STATUS_OK;
 }
 
-static int qw_pdf_load_xref_chain(QwPdfDocument *document, size_t offset) {
+QW_PDF_LOCAL int qw_pdf_load_xref_chain(QwPdfDocument *document, size_t offset) {
     QwPdfObj *trailer = NULL;
     int depth = 0;
     while (offset != (size_t)-1 && depth < 64) {
@@ -1536,7 +1184,7 @@ static int qw_pdf_load_xref_chain(QwPdfDocument *document, size_t offset) {
     return trailer != NULL ? QW_STATUS_OK : QW_STATUS_ERR_FORMAT;
 }
 
-static int qw_pdf_load_object_streams(QwPdfDocument *document) {
+QW_PDF_LOCAL int qw_pdf_load_object_streams(QwPdfDocument *document) {
     size_t i;
     for (i = 0; i < document->object_capacity; i++) {
         QwPdfObj *object = document->objects[i];
@@ -1638,7 +1286,7 @@ static int qw_pdf_load_object_streams(QwPdfDocument *document) {
     return QW_STATUS_OK;
 }
 
-static int qw_pdf_load_all_object_streams(QwPdfDocument *document) {
+QW_PDF_LOCAL int qw_pdf_load_all_object_streams(QwPdfDocument *document) {
     size_t i;
     for (i = 0; i < document->xref_capacity; i++) {
         QwPdfObj *object;
@@ -1773,255 +1421,6 @@ static int qw_pdf_load_one_object_stream(QwPdfDocument *document,
     qw_buffer_free(&decoded);
     document->xref[stream_number].loaded = 1;
     return QW_STATUS_OK;
-}
-
-int qw_pdf_open_ex(QwSource *source, const QwLimits *limits, int repair_level,
-                   const char *password, int allow_locked, QwArena *arena,
-                   QwPdfDocument **out_document, QwReport *report) {
-    QwPdfDocument *document;
-    QwBuffer buffer;
-    QwError error;
-    size_t startxref;
-    int status;
-
-    if (source == NULL || arena == NULL || out_document == NULL) {
-        return QW_STATUS_ERR_INVALID_ARGUMENT;
-    }
-    *out_document = NULL;
-    qw_error_clear(&error);
-    document = (QwPdfDocument *)qw_arena_zalloc(arena, sizeof(QwPdfDocument),
-                                                sizeof(void *));
-    if (document == NULL) {
-        return QW_STATUS_ERR_OUT_OF_MEMORY;
-    }
-    document->arena = arena;
-    document->repair_level = repair_level;
-    document->report = report;
-    if (limits != NULL) {
-        document->limits = *limits;
-    } else {
-        qw_limits_init(&document->limits);
-    }
-    qw_limits_apply_defaults(&document->limits);
-
-    qw_buffer_init(&buffer);
-    status = qw_source_read_all(source, &buffer, &document->limits, &error);
-    if (status != QW_STATUS_OK) {
-        qw_buffer_free(&buffer);
-        if (report != NULL) {
-            qw_report_set_error(report, &error);
-        }
-        return status;
-    }
-    document->data = (uint8_t *)qw_arena_alloc(arena, buffer.size ? buffer.size : 1u, 1);
-    if (document->data == NULL) {
-        qw_buffer_free(&buffer);
-        return QW_STATUS_ERR_OUT_OF_MEMORY;
-    }
-    if (buffer.size > 0) {
-        memcpy(document->data, buffer.data, buffer.size);
-    }
-    document->size = buffer.size;
-    qw_buffer_free(&buffer);
-    if (document->size < 8u ||
-        memcmp(document->data, "%PDF-", 5u) != 0) {
-        qw_error_set(&error, QW_STATUS_ERR_FORMAT, "pdf/header",
-                     "the input does not start with a PDF header");
-        if (report != NULL) {
-            qw_report_set_error(report, &error);
-        }
-        return QW_STATUS_ERR_FORMAT;
-    }
-
-    startxref = qw_pdf_find_startxref(document);
-    status = QW_STATUS_ERR_FORMAT;
-    if (startxref == 0 || startxref >= document->size) {
-        startxref = (size_t)-1;
-    }
-    if (startxref != (size_t)-1) {
-        status = qw_pdf_load_xref_chain(document, startxref);
-    }
-    if (status != QW_STATUS_OK) {
-        if (repair_level < QW_REPAIR_R1) {
-            qw_error_set(&error, QW_STATUS_ERR_FORMAT, "pdf/xref",
-                         "the cross-reference table is missing or damaged");
-            qw_error_set_remediation(
-                &error, "read with repair level R1 to rebuild the xref table");
-            if (report != NULL) {
-                qw_report_set_error(report, &error);
-            }
-            return QW_STATUS_ERR_FORMAT;
-        }
-        if (qw_pdf_scan_objects(document) != QW_STATUS_OK) {
-            qw_error_set(&error, QW_STATUS_ERR_FORMAT, "pdf/objects",
-                         "no PDF objects could be recovered");
-            if (report != NULL) {
-                qw_report_set_error(report, &error);
-            }
-            return QW_STATUS_ERR_FORMAT;
-        }
-        if (report != NULL) {
-            char detail[96];
-            snprintf(detail, sizeof(detail),
-                     "rebuilt the xref table by scanning %llu object(s)",
-                     (unsigned long long)document->repaired_objects);
-            qw_report_add_warning(report, "pdf/xref_rebuilt", detail, NULL);
-            qw_report_add_repair_action(report, QW_REPAIR_R1,
-                                        QW_DAMAGE_STRUCTURE,
-                                        "pdf/rebuild_xref", detail, 0.9, 1);
-        }
-        if (document->trailer == NULL) {
-            QwPdfObj *root = NULL;
-            size_t i;
-            for (i = 0; i < document->object_capacity; i++) {
-                QwPdfObj *object = document->objects[i];
-                QwPdfObj *type;
-                if (object == NULL || object->kind != QW_PDF_DICT) {
-                    continue;
-                }
-                type = qw_pdf_dict_get(document, object, "Type");
-                if (qw_pdf_obj_name(document, type) != NULL &&
-                    strcmp(qw_pdf_obj_name(document, type), "Catalog") == 0) {
-                    root = object;
-                    break;
-                }
-            }
-            document->root = root;
-        }
-    }
-
-    if (document->trailer != NULL) {
-        QwPdfObj *encrypt =
-            qw_pdf_dict_get(document, document->trailer, "Encrypt");
-        if (encrypt != NULL) {
-            size_t i;
-            status = qw_pdf_crypt_setup(document, encrypt, document->trailer,
-                                        password, &error, report);
-            if (status != QW_STATUS_OK) {
-                if (!(allow_locked && status == QW_STATUS_ERR_SECURITY)) {
-                    if (report != NULL) {
-                        qw_report_set_error(report, &error);
-                    }
-                    return status;
-                }
-                document->encrypted = 1;
-            } else {
-                document->encrypted = 1;
-                for (i = 0; i < document->object_capacity; i++) {
-                    if (document->objects[i] != NULL &&
-                        !qw_pdf_crypt_decrypt_tree(
-                            document, document->objects[i], (long long)i,
-                            document->objects[i]->generation)) {
-                        qw_error_set(&error, QW_STATUS_ERR_SECURITY,
-                                     "pdf/decrypt",
-                                     "an object could not be decrypted");
-                        if (report != NULL) {
-                            qw_report_set_error(report, &error);
-                        }
-                        return QW_STATUS_ERR_SECURITY;
-                    }
-                }
-            }
-        }
-    }
-    if (document->trailer != NULL) {
-        QwPdfObj *root =
-            qw_pdf_dict_get(document, document->trailer, "Root");
-        if (document->root == NULL && root != NULL) {
-            document->root = root;
-        }
-        document->info = qw_pdf_dict_get(document, document->trailer, "Info");
-        if (qw_pdf_dict_get(document, document->trailer, "Encrypt") != NULL) {
-            document->encrypted = 1;
-        }
-        if (document->root == NULL) {
-            /* Some producers omit compressed objects from the xref stream.
-             * Discover them by loading the object streams, then retry. */
-            (void)qw_pdf_load_all_object_streams(document);
-            document->root =
-                qw_pdf_dict_get(document, document->trailer, "Root");
-        }
-    }
-    if (document->root == NULL && repair_level >= QW_REPAIR_R3 &&
-        qw_pdf_rebuild_page_tree(document)) {
-        *out_document = document;
-        return QW_STATUS_OK;
-    }
-    if (document->root == NULL) {
-        qw_error_set(&error, QW_STATUS_ERR_FORMAT, "pdf/root",
-                     "the document catalog could not be found");
-        if (report != NULL) {
-            qw_report_set_error(report, &error);
-        }
-        return QW_STATUS_ERR_FORMAT;
-    }
-    status = qw_pdf_collect_pages(
-        document, qw_pdf_dict_get(document, document->root, "Pages"), NULL,
-        NULL, NULL, 0, 0);
-    if (status != QW_STATUS_OK) {
-        size_t page_index;
-        for (page_index = 0; page_index < document->page_count; page_index++) {
-            qw_buffer_free(&document->pages[page_index].content);
-        }
-        document->page_count = 0;
-        if (report != NULL) {
-            qw_error_set(&error, (QwStatus)status, "pdf/pages",
-                         "the page tree could not be read");
-            qw_report_set_error(report, &error);
-        }
-        return status;
-    }
-    if (document->page_count == 0 && repair_level >= QW_REPAIR_R2) {
-        if (report != NULL) {
-            qw_report_add_warning(report, "pdf/no_pages",
-                                  "no pages were recovered from the page tree",
-                                  NULL);
-        }
-        if (repair_level >= QW_REPAIR_R3) {
-            size_t object_index;
-            for (object_index = 0; object_index < document->xref_capacity;
-                 object_index++) {
-                if (document->xref[object_index].type == 1 &&
-                    document->xref[object_index].offset > 0) {
-                    (void)qw_pdf_ensure_object(document, object_index);
-                }
-            }
-            (void)qw_pdf_load_object_streams(document);
-            qw_pdf_rebuild_page_tree(document);
-        }
-    }
-    *out_document = document;
-    return QW_STATUS_OK;
-}
-
-void qw_pdf_close(QwPdfDocument *document) {
-    size_t i;
-    if (document == NULL) {
-        return;
-    }
-    for (i = 0; i < document->page_count; i++) {
-        qw_buffer_free(&document->pages[i].content);
-    }
-    document->page_count = 0;
-}
-
-size_t qw_pdf_page_count(const QwPdfDocument *document) {
-    return document == NULL ? 0 : document->page_count;
-}
-
-const QwPdfPage *qw_pdf_page(const QwPdfDocument *document, size_t index) {
-    if (document == NULL || index >= document->page_count) {
-        return NULL;
-    }
-    return &document->pages[index];
-}
-
-int qw_pdf_is_encrypted(const QwPdfDocument *document) {
-    return document != NULL && document->encrypted;
-}
-
-QwPdfObj *qw_pdf_info(QwPdfDocument *document) {
-    return document == NULL ? NULL : document->info;
 }
 
 int qw_pdf_open(QwSource *source, const QwLimits *limits, int repair_level,
