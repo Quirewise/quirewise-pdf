@@ -1635,38 +1635,63 @@ const uint8_t *qw_pdf_stream_raw(QwPdfDocument *document, QwPdfObj *stream,
                                  size_t *out_size) {
     QwPdfObj *length_object;
     size_t length = 0u;
+    const uint8_t *raw;
+    uint8_t *scratch;
     uint8_t *copy;
     stream = qw_pdf_resolve(document, stream);
     if (stream == NULL || stream->kind != QW_PDF_STREAM || out_size == NULL) {
         return NULL;
     }
+    if (stream->value.decrypted_raw.data != NULL) {
+        *out_size = stream->value.decrypted_raw.size;
+        return stream->value.decrypted_raw.data;
+    }
+    if (stream->stream_offset >= document->size) {
+        return NULL;
+    }
     length_object = qw_pdf_stream_dict_get(document, stream, "Length");
     if (length_object != NULL && length_object->kind == QW_PDF_INT &&
-        length_object->value.integer >= 0) {
+        length_object->value.integer > 0 &&
+        (uint64_t)length_object->value.integer <= document->size - stream->stream_offset) {
         length = (size_t)length_object->value.integer;
     }
-    if (length == 0u || stream->stream_offset + length > document->size) {
+    if (length == 0u) {
         size_t end = 0u;
         if (qw_pdf_find_endstream(document, stream->stream_offset, &end) !=
-            QW_STATUS_OK) {
+                QW_STATUS_OK || end <= stream->stream_offset) {
             return NULL;
         }
         length = end - stream->stream_offset;
     }
-    if (length == 0u || stream->stream_offset + length > document->size) {
+    /* The input snapshot already has document lifetime. */
+    raw = document->data + stream->stream_offset;
+    if (!document->crypt.active) {
+        *out_size = length;
+        return raw;
+    }
+
+    /* Decryption mutates its input and may shorten it. Keep failures out of
+     * the arena and cache successful reads separately from stream_data. */
+    scratch = (uint8_t *)malloc(length);
+    if (scratch == NULL) {
+        return NULL;
+    }
+    memcpy(scratch, raw, length);
+    if (!qw_pdf_crypt_decrypt_buffer(document, stream->object_number,
+                                     stream->generation, scratch, &length)) {
+        free(scratch);
         return NULL;
     }
     copy = (uint8_t *)qw_arena_alloc(document->arena, length, 1);
+    if (copy != NULL) {
+        memcpy(copy, scratch, length);
+    }
+    free(scratch);
     if (copy == NULL) {
         return NULL;
     }
-    memcpy(copy, document->data + stream->stream_offset, length);
-    if (document->crypt.active && length > 0u) {
-        if (!qw_pdf_crypt_decrypt_buffer(document, stream->object_number,
-                                         stream->generation, copy, &length)) {
-            return NULL;
-        }
-    }
+    stream->value.decrypted_raw.data = copy;
+    stream->value.decrypted_raw.size = length;
     *out_size = length;
     return copy;
 }

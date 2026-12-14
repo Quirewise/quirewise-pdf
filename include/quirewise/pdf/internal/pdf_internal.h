@@ -130,6 +130,7 @@ struct QwPdfObj {
         QwPdfArray array;
         QwPdfDict dict;
         QwPdfRefValue ref;
+        QwPdfString decrypted_raw; /* QW_PDF_STREAM: before applying filters */
     } value;
     /* Streams keep their dictionary here; kind is QW_PDF_STREAM. */
     QwPdfDict stream_dict;
@@ -263,7 +264,7 @@ int qw_pdf_stream_decode_partial_buffer(QwPdfDocument *document,
                                         size_t raw_size, size_t filter_limit,
                                         QwBuffer *out, QwError *error);
 
-/* Raw (filter not applied) stream bytes, arena owned. */
+/* Borrowed until document close. Decrypted if needed, filters not applied. */
 const uint8_t *qw_pdf_stream_raw(QwPdfDocument *document, QwPdfObj *stream,
                                  size_t *out_size);
 QwPdfObj *qw_pdf_stream_dict_get(QwPdfDocument *document, QwPdfObj *stream,

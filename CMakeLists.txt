@@ -251,6 +251,13 @@ if(BUILD_TESTING)
         QW_PDF_FILTER_CHAIN="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/filter_chain.pdf")
     add_test(NAME quirewise_pdf_filter COMMAND quirewise_pdf_filter_test)
 
+    add_executable(quirewise_pdf_raw_stream_test tests/pdf_raw_stream_test.c)
+    target_compile_features(quirewise_pdf_raw_stream_test PRIVATE c_std_11)
+    target_link_libraries(quirewise_pdf_raw_stream_test PRIVATE Quirewise::Pdf)
+    target_compile_definitions(quirewise_pdf_raw_stream_test PRIVATE
+        QW_PDF_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+    add_test(NAME quirewise_pdf_raw_stream COMMAND quirewise_pdf_raw_stream_test)
+
     add_executable(quirewise_pdf_text_test tests/pdf_text_test.c)
     target_compile_features(quirewise_pdf_text_test PRIVATE c_std_11)
     target_link_libraries(quirewise_pdf_text_test PRIVATE Quirewise::Pdf)
