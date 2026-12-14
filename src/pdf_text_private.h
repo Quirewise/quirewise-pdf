@@ -1,0 +1,157 @@
+#ifndef QW_PDF_TEXT_PRIVATE_H
+#define QW_PDF_TEXT_PRIVATE_H
+
+/* Shared text-extraction state and content-interpreter entry points. These are
+ * translation-unit internals of the PDF package, not installed API. */
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "quirewise/pdf/internal/pdf_internal.h"
+#include "pdf_encoding.h"
+
+#if defined(__GNUC__) && !defined(_WIN32)
+#define QW_PDF_TEXT_LOCAL __attribute__((visibility("hidden")))
+#else
+#define QW_PDF_TEXT_LOCAL
+#endif
+
+typedef struct QwPdfMatrix {
+    double a, b, c, d, e, f;
+} QwPdfMatrix;
+
+typedef struct QwPdfPoint {
+    double x, y;
+} QwPdfPoint;
+
+typedef struct QwPdfFont {
+    char *resource_name;
+    QwPdfObj *dict;
+    const uint8_t *embed_data;
+    size_t embed_size;
+    uint16_t units_per_em;
+    int is_cff;
+    const uint8_t *cff_data;
+    size_t cff_size;
+    int type0;
+    QwPdfEncoding *encoding;
+    QwPdfCMap *cmap;
+    const char *base_name;
+    long long first_char;
+    double *widths;
+    size_t width_count;
+} QwPdfFont;
+
+typedef struct QwPdfGState {
+    QwPdfMatrix ctm;
+    QwPdfMatrix text_matrix;
+    QwPdfMatrix line_matrix;
+    QwPdfFont *font;
+    double font_size;
+    int font_is_type3;
+    QwPdfObj *font_dict;
+    QwPdfObj *font_char_procs;
+    QwPdfObj *font_encoding;
+    double font_matrix[6];
+    double char_spacing;
+    double word_spacing;
+    double horizontal_scale;
+    double leading;
+    double rise;
+    double fill[4];
+    int fill_components;
+    double stroke[4];
+    int stroke_components;
+    double line_width;
+    int dash_count;
+    double dash[16];
+    double dash_phase;
+    int has_clip;
+    double clip_x0;
+    double clip_y0;
+    double clip_x1;
+    double clip_y1;
+    const uint8_t *pattern_tiles; /* RGB tiles, one per pattern colour */
+    uint32_t pattern_width;
+    uint32_t pattern_height;
+    int pattern_count;
+} QwPdfGState;
+
+typedef struct QwPdfPathState {
+    QwPdfPoint points[8192];
+    size_t count;
+    size_t subpath_start[256];
+    size_t subpath_count;
+    int has_current;
+    double current_x;
+    double current_y;
+} QwPdfPathState;
+
+typedef struct QwPdfExtractor {
+    QwPdfDocument *document;
+    QwArena *arena;
+    QwReport *report;
+    const QwPdfPage *page;
+    QwPdfObj *resources;
+    unsigned text_flags;
+
+    QwPdfGState state;
+    QwPdfGState stack[32];
+    size_t stack_depth;
+
+    QwPdfFont **fonts;
+    size_t font_count;
+    size_t font_capacity;
+
+    QwPdfTextRun *runs;
+    size_t run_count;
+    size_t run_capacity;
+
+    int warned_no_tounicode;
+    QwPdfPathState path;
+} QwPdfExtractor;
+
+typedef struct QwPdfOperand {
+    int kind; /* 0 number, 1 name, 2 string, 3 array */
+    double number;
+    const char *name;
+    uint8_t *string;
+    size_t string_size;
+    struct QwPdfOperand *array;
+    size_t array_count;
+} QwPdfOperand;
+
+typedef struct QwPdfContentLexer {
+    const uint8_t *data;
+    size_t size;
+    size_t position;
+    QwArena *arena;
+} QwPdfContentLexer;
+
+QW_PDF_TEXT_LOCAL QwPdfPoint qw_pdf_apply(const QwPdfMatrix *matrix, double x, double y);
+QW_PDF_TEXT_LOCAL QwPdfMatrix qw_pdf_concat(const QwPdfMatrix *first, const QwPdfMatrix *second);
+QW_PDF_TEXT_LOCAL void qw_pdf_fill_and_stroke(QwPdfExtractor *extractor, int even_odd);
+QW_PDF_TEXT_LOCAL void qw_pdf_fill_path(QwPdfExtractor *extractor, int even_odd);
+QW_PDF_TEXT_LOCAL QwPdfFont *qw_pdf_find_font(QwPdfExtractor *extractor, const char *resource_name);
+QW_PDF_TEXT_LOCAL int qw_pdf_is_space(uint8_t c);
+QW_PDF_TEXT_LOCAL QwPdfFont *qw_pdf_load_font(QwPdfExtractor *extractor, const char *resource_name);
+QW_PDF_TEXT_LOCAL void qw_pdf_load_pattern_tile(QwPdfExtractor *extractor, const char *name);
+QW_PDF_TEXT_LOCAL QwPdfMatrix qw_pdf_matrix_identity(void);
+QW_PDF_TEXT_LOCAL void qw_pdf_matrix_translate(QwPdfMatrix *matrix, double tx, double ty);
+QW_PDF_TEXT_LOCAL void qw_pdf_path_begin(QwPdfPathState *path, double x, double y);
+QW_PDF_TEXT_LOCAL void qw_pdf_path_cubic(QwPdfPathState *path, double x1, double y1, double x2, double y2, double x3, double y3);
+QW_PDF_TEXT_LOCAL void qw_pdf_path_line(QwPdfPathState *path, double x, double y);
+QW_PDF_TEXT_LOCAL void qw_pdf_path_reset(QwPdfPathState *path);
+QW_PDF_TEXT_LOCAL int qw_pdf_read_hex(QwPdfContentLexer *lexer, uint8_t **out, size_t *out_size);
+QW_PDF_TEXT_LOCAL int qw_pdf_read_literal(QwPdfContentLexer *lexer, uint8_t **out, size_t *out_size);
+QW_PDF_TEXT_LOCAL const char *qw_pdf_read_name(QwPdfContentLexer *lexer);
+QW_PDF_TEXT_LOCAL int qw_pdf_read_number(QwPdfContentLexer *lexer, double *out);
+QW_PDF_TEXT_LOCAL int qw_pdf_read_token_text(QwPdfContentLexer *lexer, char *out, size_t capacity);
+QW_PDF_TEXT_LOCAL void qw_pdf_show_image(QwPdfExtractor *extractor, const char *name);
+QW_PDF_TEXT_LOCAL void qw_pdf_show_image_stream(QwPdfExtractor *extractor, QwPdfObj *image, const uint8_t *raw, size_t raw_size, const char *name);
+QW_PDF_TEXT_LOCAL void qw_pdf_show_shading(QwPdfExtractor *extractor, const char *name);
+QW_PDF_TEXT_LOCAL void qw_pdf_show_string(QwPdfExtractor *extractor, const uint8_t *data, size_t size);
+QW_PDF_TEXT_LOCAL void qw_pdf_skip_space(QwPdfContentLexer *lexer);
+QW_PDF_TEXT_LOCAL void qw_pdf_stroke_path(QwPdfExtractor *extractor);
+
+#endif /* QW_PDF_TEXT_PRIVATE_H */

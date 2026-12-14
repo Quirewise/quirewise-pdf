@@ -122,6 +122,7 @@ add_library(quirewise_pdf ${QW_LIBRARY_TYPE}
     src/pdf_filter.c
     src/pdf_stream.c
     src/pdf_text.c
+    src/pdf_text_content.c
     src/pdf_ps.c
     src/pdf_encoding.c
     src/pdf_crypt.c
