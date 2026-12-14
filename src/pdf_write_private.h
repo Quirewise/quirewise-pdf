@@ -8,6 +8,7 @@
 #include <stdint.h>
 
 #include "quirewise/pdf/internal/pdf_internal.h"
+#include "font/pdf_font.h"
 
 #if defined(__GNUC__) && !defined(_WIN32)
 #define QW_PDF_WRITE_LOCAL __attribute__((visibility("hidden")))
@@ -60,10 +61,53 @@ typedef struct QwPdfWriter {
     int pdfa;
 } QwPdfWriter;
 
+typedef struct QwPdfWGlyphs {
+    uint16_t *gids;
+    unsigned int *codepoints;
+    size_t count;
+    size_t capacity;
+} QwPdfWGlyphs;
+
+extern const unsigned char qw_pdf_embedded_font_bytes[];
+extern const unsigned long qw_pdf_embedded_font_size;
+extern const unsigned char qw_pdf_cjk_font_bytes[];
+extern const unsigned long qw_pdf_cjk_font_size;
+extern const unsigned char qw_pdf_srgb_icc_bytes[];
+extern const unsigned long qw_pdf_srgb_icc_size;
+extern QwPdfFont *qw_pdfw_embedded_font;
+extern QwPdfFont *qw_pdfw_cjk_font;
+extern QwPdfFontSubset *qw_pdfw_cjk_subset;
+
 
 QW_PDF_WRITE_LOCAL long qw_pdfw_add_image(QwPdfWriter *writer,
                                           const QwImage *image);
 QW_PDF_WRITE_LOCAL int qw_pdfw_page_add_image(QwPdfWPage *page, QwArena *arena,
                                               size_t image_id);
+
+
+#define QW_PDFW_PAGE_WIDTH 595.0
+#define QW_PDFW_PAGE_HEIGHT 842.0
+#define QW_PDFW_MARGIN 72.0
+#define QW_PDFW_MAX_PAGES 4096u
+
+QW_PDF_WRITE_LOCAL int qw_pdfw_winansi(uint32_t code);
+QW_PDF_WRITE_LOCAL int qw_pdfw_puts(QwBuffer *out, const char *text);
+QW_PDF_WRITE_LOCAL int qw_pdfw_printf(QwBuffer *out, const char *format, ...);
+QW_PDF_WRITE_LOCAL QwPdfFont *qw_pdfw_load_embedded_font(void);
+QW_PDF_WRITE_LOCAL QwPdfFont *qw_pdfw_load_cjk_font(void);
+QW_PDF_WRITE_LOCAL const char *qw_pdfw_font_basename(size_t index);
+QW_PDF_WRITE_LOCAL void qw_pdfw_glyphs_free(QwPdfWGlyphs *glyphs);
+QW_PDF_WRITE_LOCAL int qw_pdfw_flow_has_cjk(const QwFlowView *flow);
+QW_PDF_WRITE_LOCAL void qw_pdfw_add_glyph(QwPdfWGlyphs *glyphs, uint16_t gid,
+                                          uint32_t unicode);
+QW_PDF_WRITE_LOCAL void qw_pdfw_collect_cjk_flow(const QwFlowView *flow,
+                                                 QwPdfWGlyphs *glyphs);
+QW_PDF_WRITE_LOCAL void qw_pdfw_collect_flow(const QwFlowView *flow,
+                                             QwPdfWGlyphs *glyphs);
+QW_PDF_WRITE_LOCAL int qw_pdfw_string(QwBuffer *out, const char *text,
+                                      int *lossy);
+QW_PDF_WRITE_LOCAL int qw_pdfw_new_page(QwPdfWriter *writer);
+QW_PDF_WRITE_LOCAL int qw_pdfw_block(QwPdfWriter *writer, const QwBlock *block,
+                                     double *y);
 
 #endif /* QW_PDF_WRITE_PRIVATE_H */
