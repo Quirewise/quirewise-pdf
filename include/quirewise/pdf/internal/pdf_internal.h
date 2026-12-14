@@ -348,6 +348,29 @@ void qw_pdf_cff_font_matrix(const uint8_t *cff, size_t cff_size, double *a,
 void qw_pdf_cff_font_transform(const uint8_t *cff, size_t cff_size,
                                double matrix[6]);
 
+
+/* Type 1 (/FontFile) charstring outlines, flattened to polylines by
+ * src/font/pdf_type1_glyph.c. Coordinates are in 1/1000 em font units with the
+ * y axis up; `contour_end[i]` is the last point index of contour i. */
+typedef struct QwPdfType1Glyph {
+    float *x;
+    float *y;
+    size_t count;
+    size_t capacity;
+    size_t *contour_end;
+    size_t contour_count;
+    size_t contour_capacity;
+    int16_t units_per_em;
+} QwPdfType1Glyph;
+
+int qw_pdf_type1_probe(const uint8_t *data, size_t size);
+uint32_t qw_pdf_type1_glyph_count(const uint8_t *data, size_t size);
+int qw_pdf_type1_gid_for_name(const uint8_t *data, size_t size,
+                              const char *name, uint32_t *out_gid);
+int qw_pdf_type1_glyph_outline(const uint8_t *data, size_t size, uint32_t gid,
+                               QwPdfType1Glyph *glyph);
+void qw_pdf_type1_glyph_free(QwPdfType1Glyph *glyph);
+
 /* Maps a simple-font character code to a Unicode scalar using the font's
  * /Encoding (base encoding + /Differences) and /ToUnicode CMap. */
 QwStatus qw_pdf_font_code_unicode(QwPdfDocument *document, QwPdfObj *font,

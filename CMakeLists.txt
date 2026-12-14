@@ -139,6 +139,7 @@ add_library(quirewise_pdf ${QW_LIBRARY_TYPE}
     src/font/pdf_font.c
     src/font/pdf_cff.c
     src/font/pdf_cff2.c
+    src/font/pdf_type1_glyph.c
     src/pdf_glyph.c
     src/pdf_cff_glyph.c)
 add_library(Quirewise::Pdf ALIAS quirewise_pdf)
@@ -237,6 +238,13 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(quirewise_pdf_glyph_test PRIVATE Quirewise::Pdf)
     add_test(NAME quirewise_pdf_glyph_test COMMAND quirewise_pdf_glyph_test)
+
+    add_executable(quirewise_pdf_type1_test tests/pdf_type1_test.c)
+    target_compile_features(quirewise_pdf_type1_test PRIVATE c_std_11)
+    target_include_directories(quirewise_pdf_type1_test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(quirewise_pdf_type1_test PRIVATE Quirewise::Pdf)
+    add_test(NAME quirewise_pdf_type1_test COMMAND quirewise_pdf_type1_test)
 
     add_executable(quirewise_pdf_font_test tests/pdf_font_test.c)
     target_compile_features(quirewise_pdf_font_test PRIVATE c_std_11)
