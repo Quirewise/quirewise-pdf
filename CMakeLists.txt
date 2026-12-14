@@ -130,6 +130,7 @@ add_library(quirewise_pdf ${QW_LIBRARY_TYPE}
     src/pdf_compose.c
     src/font/pdf_font.c
     src/font/pdf_cff.c
+    src/font/pdf_cff2.c
     src/pdf_glyph.c
     src/pdf_cff_glyph.c)
 add_library(Quirewise::Pdf ALIAS quirewise_pdf)
