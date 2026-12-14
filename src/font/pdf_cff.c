@@ -1191,14 +1191,10 @@ int qw_pdf_cff2_to_cff(const uint8_t *font, size_t font_size,
     size_t charset_len;
     size_t fdselect_len;
     size_t fdarray_len;
-    size_t private_block = 0u;
     size_t cff_size = 0u;
     size_t offset;
     int variable = 0;
     uint8_t *cff = NULL;
-    const uint8_t *objects[2];
-    size_t lengths[2];
-    size_t part;
     /* Top DICT: ROS (2-byte op) 5+5+5+2, charset 5+1, CharStrings 5+1,
        FDArray 5+2, FDSelect 5+2. Every number is the fixed 5-byte form, so the
        length does not depend on the offsets it will hold. */
@@ -1475,12 +1471,8 @@ int qw_pdf_cff2_to_cff(const uint8_t *font, size_t font_size,
             pos += private_size;
         }
         if (pos != cff_size) { free(cff); cff = NULL; return 0; }
-        private_block = private_size;
-        (void)private_block;
     }
 
-    objects[0] = cff;
-    lengths[0] = 0u;
     {
         /* Rebuild the sfnt with the converted table renamed to "CFF ". */
         size_t table_count;
@@ -1525,8 +1517,6 @@ int qw_pdf_cff2_to_cff(const uint8_t *font, size_t font_size,
         free(cff);
         *out_font = result;
         *out_size = dir_size + data_size;
-        lengths[0] = cff_size;
-        (void)part;
         return 1;
     }
 }
