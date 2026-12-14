@@ -117,6 +117,8 @@ add_library(quirewise_pdf ${QW_LIBRARY_TYPE}
     "${_qw_cjk_data}"
     "${_qw_icc_data}"
     src/pdf_object.c
+    src/pdf_stream_decode.c
+    src/pdf_document_open.c
     src/pdf_text.c
     src/pdf_ps.c
     src/pdf_encoding.c
