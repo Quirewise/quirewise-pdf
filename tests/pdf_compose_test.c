@@ -1,4 +1,4 @@
-﻿/* Merge and split: object-level composition over the PDF fixtures. */
+/* Merge and split: object-level composition over the PDF fixtures. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -105,6 +105,7 @@ static void test_merge(QwArena *arena) {
         check(qw_pdf_page_count(document) == 2u, "merged page count is 2");
         check(page_contains(document, 0u, "Hello"), "merged page 1 text");
         check(page_contains(document, 1u, "Xref"), "merged page 2 text");
+        qw_pdf_close(document);
     }
     test_output_free(&output);
 }
@@ -132,6 +133,7 @@ static void test_merge_determinism(QwArena *arena) {
         if (document != NULL) {
             check(qw_pdf_page_count(document) == 3u,
                   "three-way merge has 3 pages");
+            qw_pdf_close(document);
         }
     }
     test_output_free(&first);
@@ -152,6 +154,7 @@ static void test_split(QwArena *arena) {
     if (document != NULL) {
         check(qw_pdf_page_count(document) == 1u, "split kept one page");
         check(page_contains(document, 0u, "Page two"), "split kept page two");
+        qw_pdf_close(document);
     }
     test_output_free(&output);
 
@@ -167,6 +170,7 @@ static void test_split(QwArena *arena) {
         check(qw_pdf_page_count(document) == 1u, "first split kept one page");
         check(page_contains(document, 0u, "Page one"),
               "first split kept page one");
+        qw_pdf_close(document);
     }
     test_output_free(&output);
 }
@@ -184,6 +188,7 @@ static void test_split_all(QwArena *arena) {
     check(document != NULL, "split-all reopens");
     if (document != NULL) {
         check(qw_pdf_page_count(document) == 2u, "split-all kept both pages");
+        qw_pdf_close(document);
     }
     test_output_free(&output);
 }

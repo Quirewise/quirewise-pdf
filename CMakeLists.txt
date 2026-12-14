@@ -290,6 +290,14 @@ if(BUILD_TESTING)
         QW_PDF_COMPOSE_ENCRYPTED="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/encrypted-rc4.pdf")
     add_test(NAME quirewise_pdf_compose COMMAND quirewise_pdf_compose_test)
 
+    add_executable(quirewise_pdf_lifecycle_test tests/pdf_lifecycle_test.c)
+    target_compile_features(quirewise_pdf_lifecycle_test PRIVATE c_std_11)
+    target_link_libraries(quirewise_pdf_lifecycle_test PRIVATE Quirewise::Pdf)
+    target_compile_definitions(quirewise_pdf_lifecycle_test PRIVATE
+        QW_PDF_LIFECYCLE_MINIMAL="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/minimal.pdf"
+        QW_PDF_LIFECYCLE_PATTERN="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tiling-pattern.pdf")
+    add_test(NAME quirewise_pdf_lifecycle COMMAND quirewise_pdf_lifecycle_test)
+
     add_executable(quirewise_pdf_ccitt_test tests/pdf_ccitt_test.c)
     target_compile_features(quirewise_pdf_ccitt_test PRIVATE c_std_11)
     target_include_directories(quirewise_pdf_ccitt_test PRIVATE
@@ -301,10 +309,16 @@ if(BUILD_TESTING)
     target_include_directories(quirewise_pdf_jbig2_test PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(quirewise_pdf_jbig2_test PRIVATE Quirewise::Pdf Quirewise::Types Quirewise::Deflate Quirewise::Crypto Quirewise::Jbig2)
+    if(QUIREWISE_JBIG2_SOURCE_DIR)
+        set(_qw_jbig2_test_data "${QUIREWISE_JBIG2_SOURCE_DIR}/tests/data/jbig2")
+    else()
+        set(_qw_jbig2_test_data "${CMAKE_CURRENT_SOURCE_DIR}/../quirewise-jbig2/tests/data/jbig2")
+    endif()
+    file(TO_CMAKE_PATH "${_qw_jbig2_test_data}" _qw_jbig2_test_data)
     target_compile_definitions(quirewise_pdf_jbig2_test PRIVATE
-        QW_PDF_JBIG2_SYMBOL="${CMAKE_CURRENT_SOURCE_DIR}/../quirewise-jbig2/tests/data/jbig2/symbol-dict.jb2"
-        QW_PDF_JBIG2_SYMBOL_PBM="${CMAKE_CURRENT_SOURCE_DIR}/../quirewise-jbig2/tests/data/jbig2/symbol-dict.pbm"
-        QW_PDF_JBIG2_BENCH="${CMAKE_CURRENT_SOURCE_DIR}/../quirewise-jbig2/tests/data/jbig2/bench-baseline.jb2")
+        QW_PDF_JBIG2_SYMBOL="${_qw_jbig2_test_data}/symbol-dict.jb2"
+        QW_PDF_JBIG2_SYMBOL_PBM="${_qw_jbig2_test_data}/symbol-dict.pbm"
+        QW_PDF_JBIG2_BENCH="${_qw_jbig2_test_data}/bench-baseline.jb2")
     add_test(NAME quirewise_pdf_jbig2 COMMAND quirewise_pdf_jbig2_test)
 endif()
 

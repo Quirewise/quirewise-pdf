@@ -152,6 +152,9 @@ static int qw_pdf_read(const QwProvider *provider, QwSource *source,
     status = qw_pdf_open(&memory_source, &limits, repair_level,
                          options != NULL ? options->password : NULL, arena,
                          &document, report);
+    /* The document copies the bytes into its arena during open, so the
+     * wrapper source must be released on both the success and failure paths. */
+    qw_source_close(&memory_source);
     if (status != QW_STATUS_OK) {
         return status;
     }

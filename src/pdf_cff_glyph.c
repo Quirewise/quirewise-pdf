@@ -997,10 +997,6 @@ int qw_pdf_cff_glyph_outline(const uint8_t *cff, size_t cff_size, uint32_t gid,
             return 0;
         }
     }
-    if (0) {
-        qw_pdf_cff_glyph_free(glyph);
-        return 0;
-    }
     return 1;
 }
 

@@ -66,6 +66,38 @@ static QwPsNode *qw_ps_new_node(QwPsParser *parser)
     return &parser->nodes[parser->node_count++];
 }
 
+/* Frees one parsed sequence, including the children of every procedure.
+ * Ownership transfers to the caller only when parsing completes. */
+static void qw_ps_free_nodes(QwPsNode *nodes, size_t count)
+{
+    size_t index;
+    if (nodes == NULL) return;
+    for (index = 0u; index < count; ++index) {
+        if (nodes[index].kind == QW_PS_PROCEDURE) {
+            qw_ps_free_nodes(nodes[index].children, nodes[index].child_count);
+        }
+    }
+    free(nodes);
+}
+
+static int qw_ps_append(QwPsNode **nodes, size_t *count, size_t *capacity,
+                        const QwPsNode *node)
+{
+    if (*count == *capacity) {
+        size_t next_capacity = *capacity ? *capacity * 2u : 8u;
+        QwPsNode *next = (QwPsNode *)malloc(next_capacity * sizeof(*next));
+        if (next == NULL) return 0;
+        if (*nodes != NULL) {
+            memcpy(next, *nodes, *count * sizeof(*next));
+            free(*nodes);
+        }
+        *nodes = next;
+        *capacity = next_capacity;
+    }
+    (*nodes)[(*count)++] = *node;
+    return 1;
+}
+
 /* Parses tokens until '}' (exclusive) or the end of the text. */
 static int qw_ps_parse_sequence(QwPsParser *parser, QwPsNode **out_nodes,
                                 size_t *out_count, int stop_at_brace)
@@ -79,7 +111,10 @@ static int qw_ps_parse_sequence(QwPsParser *parser, QwPsNode **out_nodes,
         if (parser->position >= parser->size) break;
         c = parser->text[parser->position];
         if (c == '}') {
-            if (!stop_at_brace) return 0;
+            if (!stop_at_brace) {
+                qw_ps_free_nodes(nodes, count);
+                return 0;
+            }
             parser->position++;
             break;
         }
@@ -89,53 +124,45 @@ static int qw_ps_parse_sequence(QwPsParser *parser, QwPsNode **out_nodes,
             size_t child_count = 0u;
             parser->position++;
             if (!qw_ps_parse_sequence(parser, &children, &child_count, 1)) {
+                qw_ps_free_nodes(nodes, count);
                 return 0;
             }
             node = qw_ps_new_node(parser);
-            if (node == NULL) return 0;
+            if (node == NULL) {
+                qw_ps_free_nodes(children, child_count);
+                qw_ps_free_nodes(nodes, count);
+                return 0;
+            }
             node->kind = QW_PS_PROCEDURE;
             node->children = children;
             node->child_count = child_count;
-            if (count == capacity) {
-                /* The node arrays are slices of one pool; grow in place is not
-                 * possible, so re-allocate a fresh block. */
-                size_t new_capacity = capacity ? capacity * 2u : 8u;
-                QwPsNode *next = (QwPsNode *)malloc(
-                    new_capacity * sizeof(*next));
-                if (next == NULL) return 0;
-                if (nodes != NULL) {
-                    memcpy(next, nodes, count * sizeof(*next));
-                    free(nodes);
-                }
-                nodes = next;
-                capacity = new_capacity;
+            if (!qw_ps_append(&nodes, &count, &capacity, node)) {
+                qw_ps_free_nodes(children, child_count);
+                qw_ps_free_nodes(nodes, count);
+                return 0;
             }
-            nodes[count++] = *node;
             continue;
         }
         if ((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.') {
             char *end = NULL;
             double value = strtod(parser->text + parser->position, &end);
             QwPsNode *node;
-            if (end == parser->text + parser->position) return 0;
+            if (end == parser->text + parser->position) {
+                qw_ps_free_nodes(nodes, count);
+                return 0;
+            }
             parser->position = (size_t)(end - parser->text);
             node = qw_ps_new_node(parser);
-            if (node == NULL) return 0;
+            if (node == NULL) {
+                qw_ps_free_nodes(nodes, count);
+                return 0;
+            }
             node->kind = QW_PS_NUMBER;
             node->number = value;
-            if (count == capacity) {
-                size_t new_capacity = capacity ? capacity * 2u : 8u;
-                QwPsNode *next = (QwPsNode *)malloc(
-                    new_capacity * sizeof(*next));
-                if (next == NULL) return 0;
-                if (nodes != NULL) {
-                    memcpy(next, nodes, count * sizeof(*next));
-                    free(nodes);
-                }
-                nodes = next;
-                capacity = new_capacity;
+            if (!qw_ps_append(&nodes, &count, &capacity, node)) {
+                qw_ps_free_nodes(nodes, count);
+                return 0;
             }
-            nodes[count++] = *node;
             continue;
         }
         if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
@@ -151,27 +178,25 @@ static int qw_ps_parse_sequence(QwPsParser *parser, QwPsNode **out_nodes,
                 }
             }
             length = parser->position - start;
-            if (length == 0u || length >= QW_PS_MAX_NAME) return 0;
+            if (length == 0u || length >= QW_PS_MAX_NAME) {
+                qw_ps_free_nodes(nodes, count);
+                return 0;
+            }
             node = qw_ps_new_node(parser);
-            if (node == NULL) return 0;
+            if (node == NULL) {
+                qw_ps_free_nodes(nodes, count);
+                return 0;
+            }
             node->kind = QW_PS_OPERATOR;
             memcpy(node->name, parser->text + start, length);
             node->name[length] = '\0';
-            if (count == capacity) {
-                size_t new_capacity = capacity ? capacity * 2u : 8u;
-                QwPsNode *next = (QwPsNode *)malloc(
-                    new_capacity * sizeof(*next));
-                if (next == NULL) return 0;
-                if (nodes != NULL) {
-                    memcpy(next, nodes, count * sizeof(*next));
-                    free(nodes);
-                }
-                nodes = next;
-                capacity = new_capacity;
+            if (!qw_ps_append(&nodes, &count, &capacity, node)) {
+                qw_ps_free_nodes(nodes, count);
+                return 0;
             }
-            nodes[count++] = *node;
             continue;
         }
+        qw_ps_free_nodes(nodes, count);
         return 0;
     }
     *out_nodes = nodes;
@@ -501,14 +526,14 @@ int qw_pdf_ps_evaluate(QwPdfDocument *document, QwPdfObj *function,
     }
     if (!qw_ps_parse_sequence(&parser, &nodes, &node_count, 0)) {
         free(parser.nodes);
-        free(nodes);
+        qw_ps_free_nodes(nodes, node_count);
         qw_buffer_free(&decoded);
         return 0;
     }
     for (index = 0u; index < input_count; ++index) {
         if (!qw_ps_push(stack, &depth, (QwPsValue){0, NULL, inputs[index]})) {
             free(parser.nodes);
-            free(nodes);
+            qw_ps_free_nodes(nodes, node_count);
             qw_buffer_free(&decoded);
             return 0;
         }
@@ -534,7 +559,7 @@ int qw_pdf_ps_evaluate(QwPdfDocument *document, QwPdfObj *function,
         }
     }
     free(parser.nodes);
-    free(nodes);
+    qw_ps_free_nodes(nodes, node_count);
     qw_buffer_free(&decoded);
     return ok;
 }

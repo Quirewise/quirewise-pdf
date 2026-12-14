@@ -382,10 +382,13 @@ static void test_pdf_jbig2_default_polarity(void) {
         if (arena != NULL) {
             QwPdfPageText text;
             const QwPdfPage *page;
+            int status;
+            memset(&source, 0, sizeof(source));
             check(qw_source_memory(pdf, pdf_size, &source) == QW_STATUS_OK,
                   "polarity pdf source");
-            if (qw_pdf_open(&source, NULL, 0, NULL, arena, &document, NULL) ==
-                QW_STATUS_OK) {
+            status = qw_pdf_open(&source, NULL, 0, NULL, arena, &document, NULL);
+            qw_source_close(&source);
+            if (status == QW_STATUS_OK) {
                 page = qw_pdf_page(document, 0u);
                 memset(&text, 0, sizeof(text));
                 check(page != NULL &&

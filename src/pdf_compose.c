@@ -840,6 +840,9 @@ static void qw_pdfc_init_state(QwPdfcState *state, QwArena *arena,
 
 static void qw_pdfc_free_state(QwPdfcState *state) {
     size_t i;
+    for (i = 0; i < state->doc_count; i++) {
+        qw_pdf_close(state->docs[i]);
+    }
     for (i = 0; i < state->object_capacity; i++) {
         qw_buffer_free(&state->bodies[i]);
     }
@@ -893,12 +896,14 @@ static int qw_pdfc_open_document(QwPdfcState *state, const char *path,
                 "encrypted PDFs cannot be merged or split; decrypt the source "
                 "first");
         }
+        qw_pdf_close(document);
         return QW_STATUS_ERR_SECURITY;
     }
     {
         QwPdfDocument **grown = (QwPdfDocument **)realloc(
             state->docs, (state->doc_count + 1u) * sizeof(QwPdfDocument *));
         if (grown == NULL) {
+            qw_pdf_close(document);
             return QW_STATUS_ERR_OUT_OF_MEMORY;
         }
         state->docs = grown;

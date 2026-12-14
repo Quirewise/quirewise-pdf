@@ -3479,18 +3479,10 @@ static void qw_pdf_load_pattern_tile(QwPdfExtractor *extractor,
                                0.0) -
              qw_pdf_obj_number(document, qw_pdf_array_get(document, bbox, 1),
                                0.0);
-    if (width < 1.0) {
-        width = 1.0;
-    }
-    if (height < 1.0) {
-        height = 1.0;
-    }
-    if (width > 512.0) {
-        width = 512.0;
-    }
-    if (height > 512.0) {
-        height = 512.0;
-    }
+    if (width < 1.0) width = 1.0;
+    if (height < 1.0) height = 1.0;
+    if (width > 512.0) width = 512.0;
+    if (height > 512.0) height = 512.0;
     tile_width = (uint32_t)width;
     tile_height = (uint32_t)height;
     tile = (uint8_t *)qw_arena_alloc(extractor->arena,
@@ -3541,6 +3533,7 @@ static void qw_pdf_load_pattern_tile(QwPdfExtractor *extractor,
                 }
             }
             painted = 1;
+            qwpng_free(pixels);
         }
     }
     qw_buffer_free(&stream_data);
@@ -4107,7 +4100,7 @@ static void qw_pdf_crop_image_run(QwPdfExtractor *extractor,
     if (x1 > width) x1 = width;
     if (y1 > height) y1 = height;
     if (x1 <= x0 || y1 <= y0) {
-        free(pixels);
+        qwpng_free(pixels);
         return;
     }
     {
@@ -4117,7 +4110,7 @@ static void qw_pdf_crop_image_run(QwPdfExtractor *extractor,
             (uint8_t *)malloc((size_t)crop_width * crop_height * 3u);
         size_t row;
         if (cropped == NULL) {
-            free(pixels);
+            qwpng_free(pixels);
             return;
         }
         for (row = 0u; row < crop_height; ++row) {
@@ -4147,7 +4140,7 @@ static void qw_pdf_crop_image_run(QwPdfExtractor *extractor,
         }
         free(cropped);
     }
-    free(pixels);
+    qwpng_free(pixels);
 }
 
 static void qw_pdf_show_image(QwPdfExtractor *extractor, const char *name) {
