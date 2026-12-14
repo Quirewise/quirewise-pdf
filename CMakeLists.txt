@@ -127,6 +127,7 @@ add_library(quirewise_pdf ${QW_LIBRARY_TYPE}
     src/pdf_crypt.c
     src/pdf_provider.c
     src/pdf_write.c
+    src/pdf_write_image.c
     src/pdf_compose.c
     src/font/pdf_font.c
     src/font/pdf_cff.c
