@@ -352,6 +352,8 @@ void qw_pdf_cff_font_transform(const uint8_t *cff, size_t cff_size,
 /* Type 1 (/FontFile) charstring outlines, flattened to polylines by
  * src/font/pdf_type1_glyph.c. Coordinates are in 1/1000 em font units with the
  * y axis up; `contour_end[i]` is the last point index of contour i. */
+#define QW_PDF_TYPE1_GLYPHS 1
+
 typedef struct QwPdfType1Glyph {
     float *x;
     float *y;
