@@ -123,6 +123,11 @@ add_library(quirewise_pdf ${QW_LIBRARY_TYPE}
     src/pdf_stream.c
     src/pdf_text.c
     src/pdf_text_content.c
+    src/pdf_text_color.c
+    src/pdf_text_image.c
+    src/pdf_text_path.c
+    src/pdf_text_font.c
+    src/pdf_text_shading.c
     src/pdf_ps.c
     src/pdf_encoding.c
     src/pdf_crypt.c

@@ -154,4 +154,25 @@ QW_PDF_TEXT_LOCAL void qw_pdf_show_string(QwPdfExtractor *extractor, const uint8
 QW_PDF_TEXT_LOCAL void qw_pdf_skip_space(QwPdfContentLexer *lexer);
 QW_PDF_TEXT_LOCAL void qw_pdf_stroke_path(QwPdfExtractor *extractor);
 
+
+/* Colour-space resolution and PDF Function evaluation. */
+QW_PDF_TEXT_LOCAL int qw_pdf_color_space_info(QwPdfDocument *document, QwPdfObj *space, int *out_kind);
+QW_PDF_TEXT_LOCAL void qw_pdf_cs_calgray_to_rgb(double value, const double white[3], double gamma, uint8_t out[3]);
+QW_PDF_TEXT_LOCAL void qw_pdf_cs_calrgb_to_rgb(double r, double g, double b, const double white[3], const double matrix[9], int has_matrix, const double gamma[3], uint8_t out[3]);
+QW_PDF_TEXT_LOCAL void qw_pdf_cs_lab_to_rgb(double l, double a, double b, const double white[3], uint8_t out[3]);
+QW_PDF_TEXT_LOCAL void qw_pdf_cs_read_array(QwPdfDocument *document, QwPdfObj *dict, const char *key, double *out, size_t count, const double *fallback);
+QW_PDF_TEXT_LOCAL int qw_pdf_function_eval(QwPdfDocument *document, QwPdfObj *function, const double *inputs, size_t input_count, double *outputs, size_t max_outputs);
+
+
+/* Image decoding/compositing helpers shared with the image module. */
+QW_PDF_TEXT_LOCAL int qw_pdf_push_run(QwPdfExtractor *extractor, const QwPdfTextRun *run);
+QW_PDF_TEXT_LOCAL uint32_t qw_pdf_rgb_color(const QwPdfGState *state);
+QW_PDF_TEXT_LOCAL void qw_pdf_decode_jbig2(QwPdfExtractor *extractor, QwPdfObj *image, QwPdfTextRun *run, const uint8_t *raw, size_t raw_size);
+QW_PDF_TEXT_LOCAL void qw_pdf_decode_ccitt(QwPdfExtractor *extractor, QwPdfObj *image, QwPdfTextRun *run, const uint8_t *raw, size_t raw_size);
+
+
+/* Path rasterisation helpers shared with shading/content. */
+QW_PDF_TEXT_LOCAL void qw_pdf_paint_shape2(QwPdfExtractor *extractor, const QwPdfPoint *fill_points, const size_t *fill_start, size_t fill_subpaths, size_t fill_total, int even_odd, int have_fill, const QwPdfPoint *stroke_points, const size_t *stroke_start, size_t stroke_subpaths, size_t stroke_total, uint32_t fill_colour, uint32_t stroke_colour, double min_x, double min_y, double max_x, double max_y);
+QW_PDF_TEXT_LOCAL uint32_t qw_pdf_rgb_stroke_color(const QwPdfGState *state);
+
 #endif /* QW_PDF_TEXT_PRIVATE_H */
