@@ -344,6 +344,8 @@ int qw_pdf_cff_gid_for_cid(const uint8_t *cff, size_t cff_size, uint32_t cid,
                            uint32_t *out_gid);
 void qw_pdf_cff_font_matrix(const uint8_t *cff, size_t cff_size, double *a,
                             double *d);
+void qw_pdf_cff_font_transform(const uint8_t *cff, size_t cff_size,
+                               double matrix[6]);
 
 /* Maps a simple-font character code to a Unicode scalar using the font's
  * /Encoding (base encoding + /Differences) and /ToUnicode CMap. */

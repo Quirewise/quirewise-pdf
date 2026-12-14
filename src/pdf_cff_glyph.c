@@ -29,8 +29,7 @@ typedef struct CffContext {
     int local_bias;
     size_t default_width;
     size_t nominal_width;
-    double matrix_a;
-    double matrix_d;
+    double matrix[6];
 } CffContext;
 
 typedef struct CffStack {
@@ -315,8 +314,7 @@ static void cff_parse_top_dict(CffContext *context, const uint8_t *dict,
                 break;
             case 1207u: /* FontMatrix */
                 if (operand_count >= 6u) {
-                    context->matrix_a = operands[0];
-                    context->matrix_d = operands[3];
+                    memcpy(context->matrix, operands, sizeof(context->matrix));
                 }
                 break;
             default:
@@ -490,11 +488,14 @@ static int cff_charstring(CffContext *context, const uint8_t *charstring,
             }
             break;
         }
+        /* A Type 2 charstring may put its optional width before the
+         * first move. The displacement is always at the end of the stack. */
         case 21: /* rmoveto */
             if (operand_stack->count >= 2u) {
+                size_t offset = operand_stack->count - 2u;
                 cff_sink_close(sink);
-                if (!cff_sink_move(sink, sink->x + stack[0],
-                                   sink->y + stack[1])) {
+                if (!cff_sink_move(sink, sink->x + stack[offset],
+                                   sink->y + stack[offset + 1u])) {
                     return 0;
                 }
             }
@@ -503,7 +504,8 @@ static int cff_charstring(CffContext *context, const uint8_t *charstring,
         case 22: /* hmoveto */
             if (operand_stack->count >= 1u) {
                 cff_sink_close(sink);
-                if (!cff_sink_move(sink, sink->x + stack[0], sink->y)) {
+                if (!cff_sink_move(sink, sink->x + stack[operand_stack->count - 1u],
+                                   sink->y)) {
                     return 0;
                 }
             }
@@ -512,7 +514,8 @@ static int cff_charstring(CffContext *context, const uint8_t *charstring,
         case 4: /* vmoveto */
             if (operand_stack->count >= 1u) {
                 cff_sink_close(sink);
-                if (!cff_sink_move(sink, sink->x, sink->y + stack[0])) {
+                if (!cff_sink_move(sink, sink->x,
+                                   sink->y + stack[operand_stack->count - 1u])) {
                     return 0;
                 }
             }
@@ -877,8 +880,8 @@ static int cff_open(const uint8_t *cff, size_t cff_size, CffContext *context) {
     memset(context, 0, sizeof(*context));
     context->data = cff;
     context->size = cff_size;
-    context->matrix_a = 0.001;
-    context->matrix_d = 0.001;
+    context->matrix[0] = 0.001;
+    context->matrix[3] = 0.001;
     if (cff_size < 4u || cff[0] != 1u) {
         return 0;
     }
@@ -933,15 +936,21 @@ uint32_t qw_pdf_cff_glyph_count(const uint8_t *cff, size_t cff_size) {
     return (uint32_t)char_strings.count;
 }
 
+void qw_pdf_cff_font_transform(const uint8_t *cff, size_t cff_size,
+                               double matrix[6]) {
+    static const double default_matrix[6] = {0.001, 0, 0, 0.001, 0, 0};
+    CffContext context;
+    if (matrix == NULL) return;
+    memcpy(matrix, cff_open(cff, cff_size, &context) ? context.matrix : default_matrix,
+           sizeof(context.matrix));
+}
+
 void qw_pdf_cff_font_matrix(const uint8_t *cff, size_t cff_size, double *a,
                             double *d) {
-    CffContext context;
-    if (a != NULL) *a = 0.001;
-    if (d != NULL) *d = 0.001;
-    if (cff_open(cff, cff_size, &context)) {
-        if (a != NULL) *a = context.matrix_a;
-        if (d != NULL) *d = context.matrix_d;
-    }
+    double matrix[6];
+    qw_pdf_cff_font_transform(cff, cff_size, matrix);
+    if (a != NULL) *a = matrix[0];
+    if (d != NULL) *d = matrix[3];
 }
 
 void qw_pdf_cff_glyph_free(QwPdfCffGlyph *glyph) {
@@ -1047,6 +1056,7 @@ int qw_pdf_cff_gid_for_cid(const uint8_t *cff, size_t cff_size, uint32_t cid,
     CffContext context;
     CffIndex char_strings;
     size_t charset = 0u;
+    int cid_keyed = 0;
     CffIndex top_index;
     const uint8_t *top_dict;
     size_t top_dict_size;
@@ -1090,6 +1100,9 @@ int qw_pdf_cff_gid_for_cid(const uint8_t *cff, size_t cff_size, uint32_t cid,
                 if (operator == 15u && operand_count > 0u) {
                     charset = (size_t)operands[0];
                 }
+                if (operator == 1230u && operand_count == 3u) {
+                    cid_keyed = 1; /* ROS (Registry, Ordering, Supplement) */
+                }
                 operand_count = 0u;
             } else {
                 {
@@ -1107,6 +1120,13 @@ int qw_pdf_cff_gid_for_cid(const uint8_t *cff, size_t cff_size, uint32_t cid,
                 }
             }
         }
+    }
+    /* Some Identity-H PDFs wrap a name-keyed CFF in CIDFontType0C.
+     * Without ROS, charset contains string IDs, not character IDs. */
+    if (!cid_keyed) {
+        if (cid >= char_strings.count) return 0;
+        *out_gid = cid;
+        return 1;
     }
     if (charset == 0u) {
         if (cid < 96u && cid < char_strings.count) {
