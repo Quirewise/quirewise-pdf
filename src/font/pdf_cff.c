@@ -1,4 +1,4 @@
-﻿/* Rebuild a CFF/OpenType font with only the glyphs a document uses. */
+/* Rebuild a CFF/OpenType font with only the glyphs a document uses. */
 #include "pdf_cff.h"
 
 #include <stdlib.h>
@@ -685,7 +685,6 @@ int qw_pdf_cff_subset(const uint8_t *font, size_t font_size,
 
     /* FDArray dictionaries and Private blocks */
     if (is_cid) {
-        size_t fd;
         if (!cff_index(cff, cff_length, fdarray_value, &fdarray)) goto done;
         fd_count = fdarray.count;
     }
@@ -1035,14 +1034,6 @@ static void cff2_put_fixed(uint8_t *p, uint32_t value)
     cff_put_u32(p + 1u, value);
 }
 
-static int cff2_build_index(uint8_t *out, size_t capacity,
-                            const uint8_t *const *objects,
-                            const size_t *lengths, size_t count,
-                            size_t *out_size)
-{
-    return cff_build_index(out, capacity, objects, lengths, count, out_size);
-}
-
 /* CFF2's vstore operator is 24, above the CFF 1 operator range, so the
    generic operand scanner stops on it. Walk the DICT with the CFF2 rules. */
 static int cff2_has_vstore(const uint8_t *dict, size_t size)
@@ -1204,7 +1195,6 @@ int qw_pdf_cff2_to_cff(const uint8_t *font, size_t font_size,
     size_t cff_size = 0u;
     size_t offset;
     int variable = 0;
-    size_t body;
     uint8_t *cff = NULL;
     const uint8_t *objects[2];
     size_t lengths[2];

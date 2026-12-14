@@ -244,7 +244,6 @@ static void test_pdf_symbol_dictionary(void) {
     unsigned char *jb2 = read_all(QW_PDF_JBIG2_SYMBOL, &jb2_size);
     unsigned char *pbm = read_all(QW_PDF_JBIG2_SYMBOL_PBM, &pbm_size);
     const unsigned char *raster = NULL;
-    size_t raster_size = 0u;
     size_t stride = (W + 7) / 8;
     unsigned char *pdf;
     size_t pdf_size;
