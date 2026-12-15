@@ -58,6 +58,24 @@ typedef struct QwPdfXrefEntry {
     int loaded;    /* type 2: object stream already decoded */
 } QwPdfXrefEntry;
 
+/* How the caller authenticated to the Standard security handler.  NONE means
+ * there is no authenticated session (unencrypted, locked or wrong password).
+ * An owner match grants all permissions; a user match is subject to /P. */
+typedef enum QwPdfCryptSession {
+    QW_PDF_CRYPT_SESSION_NONE = 0,
+    QW_PDF_CRYPT_SESSION_USER = 1,
+    QW_PDF_CRYPT_SESSION_OWNER = 2
+} QwPdfCryptSession;
+
+/* Effective print permission of the current session.  UNKNOWN is the safe
+ * default and must not be treated as ALLOWED. */
+typedef enum QwPdfPrintPermission {
+    QW_PDF_PRINT_PERMISSION_UNKNOWN = 0,
+    QW_PDF_PRINT_PERMISSION_ALLOWED = 1,
+    QW_PDF_PRINT_PERMISSION_REDUCED_QUALITY = 2,
+    QW_PDF_PRINT_PERMISSION_DENIED = 3
+} QwPdfPrintPermission;
+
 typedef struct QwPdfCrypt {
     int active;
     int aes;
@@ -78,6 +96,9 @@ typedef struct QwPdfCrypt {
     uint8_t ue[32];
     size_t ue_size;
     int32_t permissions;
+    int permissions_present;
+    QwPdfCryptSession session;
+    QwPdfPrintPermission print_permission;
     uint8_t id0[32];
     size_t id0_size;
     int encrypt_metadata;
@@ -202,6 +223,12 @@ int qw_pdf_crypt_decrypt_buffer(QwPdfDocument *document,
                                 long long object_number, long long generation,
                                 uint8_t *data, size_t *size);
 int qw_pdf_crypt_ready(const QwPdfDocument *document);
+/* NONE when the document is unencrypted, locked or the password was rejected. */
+QwPdfCryptSession qw_pdf_crypt_session(const QwPdfDocument *document);
+/* ALLOWED for an unencrypted document, UNKNOWN without an authenticated
+ * session or when /P/revision cannot be interpreted, and otherwise the
+ * effective permission for the authenticated user or owner. */
+QwPdfPrintPermission qw_pdf_crypt_print_permission(const QwPdfDocument *document);
 
 int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
                  const QwWriteOptions *options, QwSink *sink,

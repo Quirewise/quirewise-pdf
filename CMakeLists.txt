@@ -212,12 +212,19 @@ if(BUILD_TESTING)
 
     add_executable(quirewise_pdf_encrypt_test tests/pdf_encrypt_test.c)
     target_compile_features(quirewise_pdf_encrypt_test PRIVATE c_std_11)
+    target_include_directories(quirewise_pdf_encrypt_test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(quirewise_pdf_encrypt_test PRIVATE Quirewise::Pdf)
     target_compile_definitions(quirewise_pdf_encrypt_test PRIVATE
         QW_PDF_ENCRYPT_RC4="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/encrypted-rc4.pdf"
         QW_PDF_ENCRYPT_AES128="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/encrypted-aes128.pdf"
         QW_PDF_ENCRYPT_AES256="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/encrypted-aes256.pdf"
-        QW_PDF_ENCRYPT_AES256_R5="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/encrypted-aes256-r5.pdf")
+        QW_PDF_ENCRYPT_AES256_R5="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/encrypted-aes256-r5.pdf"
+        QW_PDF_ENCRYPT_UNENCRYPTED="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/minimal.pdf"
+        QW_PDF_PERMISSIONS_ALLOWED="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/permissions-print-allowed.pdf"
+        QW_PDF_PERMISSIONS_EMPTY_USER="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/permissions-empty-user.pdf"
+        QW_PDF_PERMISSIONS_DENIED="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/permissions-print-denied.pdf"
+        QW_PDF_PERMISSIONS_REDUCED="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/permissions-print-reduced.pdf")
     add_test(NAME quirewise_pdf_encrypt COMMAND quirewise_pdf_encrypt_test)
 
     add_executable(quirewise_pdf_cff_glyph_test tests/pdf_cff_glyph_test.c)

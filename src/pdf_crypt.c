@@ -27,6 +27,61 @@ static const uint8_t qw_pdf_crypt_padding[32] = {
     0x56, 0xFF, 0xFA, 0x01, 0x08, 0x2E, 0x2E, 0x00, 0xB6, 0xD0, 0x68,
     0x3E, 0x80, 0x2F, 0x0C, 0xA9, 0xFE, 0x64, 0x53, 0x69, 0x7A};
 
+/*
+ * Reads /P before authentication.  The permission bits are plaintext in the
+ * encryption dictionary; they take part in the key derivation for R2-R4 too,
+ * so the value must be available even when the password is rejected.
+ */
+static void qw_pdf_crypt_read_permissions(QwPdfDocument *document,
+                                          QwPdfObj *encrypt) {
+    QwPdfObj *value =
+        qw_pdf_resolve(document, qw_pdf_dict_get(document, encrypt, "P"));
+    if (value != NULL &&
+        (value->kind == QW_PDF_INT || value->kind == QW_PDF_REAL)) {
+        document->crypt.permissions =
+            (int32_t)qw_pdf_obj_int(document, value, 0);
+    } else {
+        document->crypt.permissions = 0;
+    }
+    /* /P is specified as an integer.  A missing or non-integer value leaves
+     * the effective permission unknown instead of inventing a denial. */
+    document->crypt.permissions_present =
+        value != NULL && value->kind == QW_PDF_INT;
+}
+
+static QwPdfPrintPermission
+qw_pdf_crypt_effective_print_permission(const QwPdfCrypt *crypt) {
+    uint32_t permissions;
+
+    if (crypt == NULL || crypt->session == QW_PDF_CRYPT_SESSION_NONE) {
+        return QW_PDF_PRINT_PERMISSION_UNKNOWN;
+    }
+    /* The owner password grants every permission, independent of /P. */
+    if (crypt->session == QW_PDF_CRYPT_SESSION_OWNER) {
+        return QW_PDF_PRINT_PERMISSION_ALLOWED;
+    }
+    if (!crypt->permissions_present) {
+        return QW_PDF_PRINT_PERMISSION_UNKNOWN;
+    }
+    permissions = (uint32_t)crypt->permissions;
+    /* Bit 3 (value 4): ordinary printing. */
+    if ((permissions & 4u) == 0u) {
+        return QW_PDF_PRINT_PERMISSION_DENIED;
+    }
+    /* R2 has no high-quality print bit; printing is either allowed or not. */
+    if (crypt->revision == 2) {
+        return QW_PDF_PRINT_PERMISSION_ALLOWED;
+    }
+    if (crypt->revision >= 3 && crypt->revision <= 6) {
+        /* Bit 12 (value 2048): when clear, printing is limited to a
+         * low-quality representation (for example 150 dpi). */
+        return (permissions & 2048u) != 0u
+                   ? QW_PDF_PRINT_PERMISSION_ALLOWED
+                   : QW_PDF_PRINT_PERMISSION_REDUCED_QUALITY;
+    }
+    return QW_PDF_PRINT_PERMISSION_UNKNOWN;
+}
+
 static const QwPdfString *qw_pdf_crypt_string(QwPdfDocument *document,
                                               QwPdfObj *object) {
     object = qw_pdf_resolve(document, object);
@@ -258,6 +313,7 @@ int qw_pdf_crypt_setup(QwPdfDocument *document, QwPdfObj *encrypt,
                      "the encryption dictionary is missing");
         return QW_STATUS_ERR_FORMAT;
     }
+    qw_pdf_crypt_read_permissions(document, encrypt);
     if (!qw_pdf_crypt_contains_name(document, encrypt, "Standard", 0)) {
         qw_error_set(error, QW_STATUS_ERR_UNSUPPORTED, "pdf/encrypt_filter",
                      "only the Standard security handler is supported");
@@ -322,7 +378,9 @@ int qw_pdf_crypt_setup(QwPdfDocument *document, QwPdfObj *encrypt,
                 return QW_STATUS_ERR_SECURITY;
             }
             memcpy(file_key, ue_value->data, 32u);
-        } else if (qw_pdf_crypt_r6_hash((const uint8_t *)pw, pw_size,
+            document->crypt.session = QW_PDF_CRYPT_SESSION_USER;
+        } else if (pw_size > 0u &&
+                   qw_pdf_crypt_r6_hash((const uint8_t *)pw, pw_size,
                                         owner->data + 32u, user->data,
                                         user->size, revision, check) &&
                    memcmp(check, owner->data, 32u) == 0) {
@@ -334,6 +392,7 @@ int qw_pdf_crypt_setup(QwPdfDocument *document, QwPdfObj *encrypt,
                 return QW_STATUS_ERR_SECURITY;
             }
             memcpy(file_key, oe_value->data, 32u);
+            document->crypt.session = QW_PDF_CRYPT_SESSION_OWNER;
         } else {
             qw_error_set(error, QW_STATUS_ERR_SECURITY, "pdf/password",
                          "the PDF password is missing or incorrect");
@@ -348,6 +407,8 @@ int qw_pdf_crypt_setup(QwPdfDocument *document, QwPdfObj *encrypt,
         memcpy(document->crypt.key, file_key, 32u);
         document->crypt.active = 1;
         document->encrypted = 1;
+        document->crypt.print_permission =
+            qw_pdf_crypt_effective_print_permission(&document->crypt);
         if (report != NULL) {
             qw_report_add_warning(
                 report, "pdf/encrypted",
@@ -430,10 +491,15 @@ int qw_pdf_crypt_setup(QwPdfDocument *document, QwPdfObj *encrypt,
                          "the PDF password is missing or incorrect");
             return QW_STATUS_ERR_SECURITY;
         }
+        document->crypt.session = QW_PDF_CRYPT_SESSION_OWNER;
+    } else {
+        document->crypt.session = QW_PDF_CRYPT_SESSION_USER;
     }
     memcpy(document->crypt.key, key, (size_t)document->crypt.key_size);
     document->crypt.active = 1;
     document->encrypted = 1;
+    document->crypt.print_permission =
+        qw_pdf_crypt_effective_print_permission(&document->crypt);
     if (report != NULL) {
         qw_report_add_warning(
             report, "pdf/encrypted",
@@ -773,3 +839,23 @@ int qw_pdf_crypt_ready(const QwPdfDocument *document) {
     return document != NULL && document->crypt.active;
 }
 
+QwPdfCryptSession qw_pdf_crypt_session(const QwPdfDocument *document) {
+    if (document == NULL || !document->crypt.active) {
+        return QW_PDF_CRYPT_SESSION_NONE;
+    }
+    return document->crypt.session;
+}
+
+QwPdfPrintPermission
+qw_pdf_crypt_print_permission(const QwPdfDocument *document) {
+    if (document == NULL) {
+        return QW_PDF_PRINT_PERMISSION_UNKNOWN;
+    }
+    if (!document->encrypted) {
+        return QW_PDF_PRINT_PERMISSION_ALLOWED;
+    }
+    if (!document->crypt.active) {
+        return QW_PDF_PRINT_PERMISSION_UNKNOWN;
+    }
+    return document->crypt.print_permission;
+}
