@@ -243,6 +243,172 @@ def kerned_text():
     return build_classic(_page_objects(stream_object("", content)))
 
 
+def tex_words():
+    """TeX-style interword glue: a -333/1000 em TJ displacement."""
+    content = b"BT /F1 10 Tf 1 0 0 1 72 700 Tm [(Hello)-333(World)] TJ ET\n"
+    return build_classic(_page_objects(stream_object("", content)))
+
+
+def tex_kerning():
+    """Small negative and positive adjustments must stay inside the word."""
+    content = (
+        b"BT /F1 10 Tf 1 0 0 1 72 700 Tm [(Ker)-50(ning)] TJ "
+        b"0 -14 Td [(A)120(V)] TJ ET\n"
+    )
+    return build_classic(_page_objects(stream_object("", content)))
+
+
+def tex_explicit():
+    """Explicit spaces and a space glyph inside a TJ array: no doubling."""
+    content = (
+        b"BT /F1 10 Tf 1 0 0 1 72 700 Tm (Hello World) Tj "
+        b"0 -14 Td (Already spaced) Tj "
+        b"0 -14 Td [(One)-333( )-333(Two)] TJ ET\n"
+    )
+    return build_classic(_page_objects(stream_object("", content)))
+
+
+def tex_scaled():
+    """Distiller-style Tf 1 with a x10 Tm: the gap is still 0.333 em."""
+    content = (
+        b"BT /F1 1 Tf 10 0 0 10 72 700 Tm [(Scaled)-333(Words)] TJ ET\n"
+    )
+    return build_classic(_page_objects(stream_object("", content)))
+
+
+def tex_hscale():
+    """Tz 50 halves the pen and the glyphs; the gap is still 0.333 em."""
+    content = (
+        b"BT /F1 10 Tf 50 Tz 1 0 0 1 72 700 Tm [(Scaled)-333(Words)] TJ ET\n"
+    )
+    return build_classic(_page_objects(stream_object("", content)))
+
+
+def tex_sizes():
+    """Word gaps at 6 pt and 20 pt on two lines of one paragraph."""
+    content = (
+        b"BT /F1 6 Tf 1 0 0 1 72 700 Tm [(Tiny)-333(Words)] TJ "
+        b"/F1 20 Tf 0 -30 Td [(Big)-333(Words)] TJ ET\n"
+    )
+    return build_classic(_page_objects(stream_object("", content)))
+
+
+def tex_lines():
+    """A line break inside a paragraph and a larger paragraph gap."""
+    content = (
+        b"BT /F1 10 Tf 1 0 0 1 72 700 Tm (First line) Tj "
+        b"0 -14 Td (Second line) Tj "
+        b"0 -40 Td (Third line) Tj ET\n"
+    )
+    return build_classic(_page_objects(stream_object("", content)))
+
+
+def tex_cjk():
+    """Continuous CJK glyphs (one Tj and one TJ with a small gap)."""
+    cmap = (
+        b"/CIDInit /ProcSet findresource begin\n"
+        b"12 dict begin\nbegincmap\n"
+        b"/CMapName /TestCJK def\n"
+        b"1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
+        b"3 beginbfchar\n<0001> <4F60>\n<0002> <597D>\n<0003> <4E16>\n"
+        b"endbfchar\n"
+        b"endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n"
+    )
+    content = (
+        b"BT /F1 12 Tf 1 0 0 1 72 700 Tm [<00010002>-60<0003>] TJ ET\n"
+    )
+    objects = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+        3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+           b"/Resources << /Font << /F1 6 0 R >> >> /Contents 4 0 R >>",
+        4: stream_object("", content, True),
+        5: stream_object("", cmap, True),
+        6: b"<< /Type /Font /Subtype /Type0 /BaseFont /Fake /Encoding /Identity-H "
+           b"/DescendantFonts [7 0 R] /ToUnicode 5 0 R >>",
+        7: b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Fake "
+           b"/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> "
+           b"/DW 1000 >>",
+    }
+    return build_classic(objects)
+
+
+def _tex_widths_font(space_width):
+    widths = [500] * 95
+    widths[0] = space_width
+    table = b" ".join(str(value).encode("latin-1") for value in widths)
+    return (b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
+            b"/Encoding /WinAnsiEncoding /FirstChar 32 /LastChar 126 "
+            b"/Widths [" + table + b"] >>")
+
+
+def tex_widths():
+    """Font metrics matter: 0.25 em is a space for a 0.25 em space glyph."""
+    content = (
+        b"BT /F1 10 Tf 1 0 0 1 72 700 Tm [(Hello)-250(World)] TJ "
+        b"0 -14 Td [(A)-150(V)] TJ ET\n"
+    )
+    objects = _page_objects(stream_object("", content))
+    objects[5] = _tex_widths_font(250)
+    return build_classic(objects)
+
+
+def tex_wide_space():
+    """A wide-space font: 0.333 em is kerning, 0.6 em (the space) is a space."""
+    content = (
+        b"BT /F1 10 Tf 1 0 0 1 72 700 Tm [(A)-333(B)] TJ "
+        b"0 -14 Td [(A)-600(B)] TJ ET\n"
+    )
+    objects = _page_objects(stream_object("", content))
+    objects[5] = _tex_widths_font(600)
+    return build_classic(objects)
+
+
+def tex_large_gap():
+    """A tab/column-sized displacement on one baseline is not a word space."""
+    content = (
+        b"BT /F1 10 Tf 1 0 0 1 72 700 Tm (Left) Tj 150 0 Td (Right) Tj ET\n"
+    )
+    return build_classic(_page_objects(stream_object("", content)))
+
+
+def tex_tm():
+    """Separate text objects on one baseline: a word gap in the text matrix."""
+    content = (
+        b"BT /F1 10 Tf 1 0 0 1 72 700 Tm (Hello) Tj ET\n"
+        b"BT /F1 10 Tf 1 0 0 1 100.33 700 Tm (World) Tj ET\n"
+    )
+    return build_classic(_page_objects(stream_object("", content)))
+
+
+def tex_type3():
+    """A synthetic Type3 font: each glyph paints an image while the run is
+    shown, so the word-gap tail must survive glyph-image blocks."""
+    names = [b"H", b"e", b"l", b"o", b"W", b"r", b"d"]
+    codes = [72, 101, 108, 111, 87, 114, 100]
+    charprocs = b" ".join(b"/%s 6 0 R" % name for name in names)
+    differences = b" ".join(b"%d /%s" % (code, name)
+                            for code, name in zip(codes, names))
+    widths = b" ".join(b"500" for _ in range(72, 115))
+    font = (
+        b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] "
+        b"/FontMatrix [0.001 0 0 0.001 0 0] "
+        b"/CharProcs << " + charprocs + b" >> "
+        b"/Encoding << /Type /Encoding /Differences [" + differences + b"] >> "
+        b"/FirstChar 72 /LastChar 114 /Widths [" + widths + b"] >>"
+    )
+    glyph = b"1000 0 d0 0 0 1000 1000 re f"
+    content = (
+        b"BT /F1 10 Tf 1 0 0 1 72 700 Tm [(Hello)-333(World)] TJ ET\n"
+    )
+    objects = _page_objects(stream_object("", content))
+    objects[3] = (b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 260 80] "
+                  b"/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>")
+    objects[5] = font
+    objects[6] = stream_object("", glyph)
+    return build_classic(objects)
+
+
 def tounicode():
     cmap = (
         b"/CIDInit /ProcSet findresource begin\n"
@@ -374,10 +540,30 @@ def main():
         "qw_pdf_fixture_scaled_text": scaled_text(),
         "qw_pdf_fixture_kerned_text": kerned_text(),
     }
+    # TeX spacing fixtures are read from disk by pdf_tex_spacing_test.c; they
+    # are deliberately not embedded in pdf_fixtures.h because that header is
+    # already near the package file-size limit.
+    file_only = {
+        "tex_words": tex_words(),
+        "tex_kerning": tex_kerning(),
+        "tex_explicit": tex_explicit(),
+        "tex_scaled": tex_scaled(),
+        "tex_hscale": tex_hscale(),
+        "tex_sizes": tex_sizes(),
+        "tex_lines": tex_lines(),
+        "tex_cjk": tex_cjk(),
+        "tex_widths": tex_widths(),
+        "tex_wide_space": tex_wide_space(),
+        "tex_large_gap": tex_large_gap(),
+        "tex_tm": tex_tm(),
+        "tex_type3": tex_type3(),
+    }
     fixtures_dir = root / "tests" / "fixtures"
     fixtures_dir.mkdir(exist_ok=True)
     for name, data in fixtures.items():
         (fixtures_dir / (name.replace("qw_pdf_fixture_", "") + ".pdf")).write_bytes(data)
+    for name, data in file_only.items():
+        (fixtures_dir / (name + ".pdf")).write_bytes(data)
     target = root / "tests" / "pdf_fixtures.h"
     with open(target, "w", encoding="utf-8", newline="\n") as out:
         out.write("/* Generated by tools/make_pdf_fixtures.py - do not edit. */\n")

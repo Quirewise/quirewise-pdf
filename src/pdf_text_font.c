@@ -369,6 +369,9 @@ static int qw_pdf_run_is_spaces(const QwPdfTextRun *run) {
 }
 
 QW_PDF_TEXT_LOCAL int qw_pdf_push_run(QwPdfExtractor *extractor, const QwPdfTextRun *run) {
+    if (run->is_image && !extractor->in_text_show) {
+        extractor->has_text_tail = 0;
+    }
     if (qw_pdf_run_is_spaces(run) && extractor->run_count > 0u) {
         QwPdfTextRun *previous = &extractor->runs[extractor->run_count - 1u];
         if (previous->text != NULL && previous->text[0] != '\0') {
@@ -996,8 +999,13 @@ QW_PDF_TEXT_LOCAL void qw_pdf_show_string(QwPdfExtractor *extractor, const uint8
     QwPdfGState *state = &extractor->state;
     QwBuffer utf8;
     QwPdfMatrix combined;
+    QwPdfMatrix start_combined;
     QwPdfPoint origin;
+    QwPdfPoint start_origin;
+    QwPdfPoint end_point;
     double advance = 0;
+    double start_scale;
+    double start_size;
     double font_size = state->font_size > 0 ? state->font_size : 10.0;
     size_t code_length = state->font != NULL && state->font->type0
                              ? qw_pdf_cmap_code_length(state->font->cmap)
@@ -1007,6 +1015,15 @@ QW_PDF_TEXT_LOCAL void qw_pdf_show_string(QwPdfExtractor *extractor, const uint8
     if (size == 0) {
         return;
     }
+    extractor->in_text_show = 1;
+    /* Start of this show in page space, and the text-matrix baseline scale.
+     * The end of the show is computed after the glyphs so a word gap can be
+     * measured even when a font advances the pen while drawing (CFF,
+     * TrueType or Type 3). */
+    start_combined = qw_pdf_concat(&state->text_matrix, &state->ctm);
+    start_origin = qw_pdf_apply(&start_combined, 0, state->rise);
+    start_scale = hypot(start_combined.a, start_combined.b);
+    start_size = font_size * state->horizontal_scale / 100.0 * start_scale;
     qw_buffer_init(&utf8);
     if (state->font != NULL && state->font->cmap != NULL) {
         qw_pdf_cmap_decode(state->font->cmap, data, size, &utf8);
@@ -1076,11 +1093,30 @@ QW_PDF_TEXT_LOCAL void qw_pdf_show_string(QwPdfExtractor *extractor, const uint8
     advance *= state->horizontal_scale / 100.0;
     combined = qw_pdf_concat(&state->text_matrix, &state->ctm);
     origin = qw_pdf_apply(&combined, 0, state->rise);
+    {
+        QwPdfMatrix end_tm = state->text_matrix;
+        QwPdfMatrix end_combined;
+        if (!state->font_is_type3 &&
+            !(state->font != NULL && state->font->embed_data != NULL &&
+              state->font->embed_size > 0u)) {
+            qw_pdf_matrix_translate(&end_tm, advance, 0);
+        }
+        end_combined = qw_pdf_concat(&end_tm, &state->ctm);
+        end_point = qw_pdf_apply(&end_combined, 0, state->rise);
+    }
     if (utf8.size > 0) {
         QwPdfTextRun run;
+        int add_space = 0;
         QwPdfPoint top_left = qw_pdf_apply(&combined, 0, state->rise + font_size * 0.8);
         QwPdfPoint bottom_right =
             qw_pdf_apply(&combined, advance, state->rise - font_size * 0.2);
+        if (start_scale > 0.0) {
+            add_space = qw_pdf_text_word_gap(
+                extractor, state->font, start_origin.x, start_origin.y,
+                start_combined.a / start_scale,
+                start_combined.b / start_scale, start_size, utf8.data,
+                utf8.size);
+        }
         memset(&run, 0, sizeof(run));
         run.bbox.x0 = origin.x < top_left.x ? origin.x : top_left.x;
         run.bbox.y0 = origin.y < top_left.y ? origin.y : top_left.y;
@@ -1112,16 +1148,47 @@ QW_PDF_TEXT_LOCAL void qw_pdf_show_string(QwPdfExtractor *extractor, const uint8
         run.tm_c = combined.c;
         run.tm_d = combined.d;
         run.color = qw_pdf_rgb_color(state);
-        run.text = qw_arena_strndup(extractor->arena, (const char *)utf8.data,
-                                    utf8.size);
+        if (add_space) {
+            char *spaced = (char *)qw_arena_alloc(extractor->arena,
+                                                 utf8.size + 2u, 1);
+            if (spaced != NULL) {
+                spaced[0] = ' ';
+                memcpy(spaced + 1u, utf8.data, utf8.size);
+                spaced[utf8.size + 1u] = '\0';
+                run.text = spaced;
+            } else {
+                run.text = qw_arena_strndup(
+                    extractor->arena, (const char *)utf8.data, utf8.size);
+            }
+        } else {
+            run.text = qw_arena_strndup(extractor->arena,
+                                        (const char *)utf8.data, utf8.size);
+        }
         run.font_name = state->font != NULL ? state->font->base_name : NULL;
         qw_pdf_push_run(extractor, &run);
+        if (extractor->run_count > 0u) {
+            const char *tail_text =
+                extractor->runs[extractor->run_count - 1u].text;
+            double dir_x =
+                start_scale > 0.0 ? start_combined.a / start_scale : 0.0;
+            double dir_y =
+                start_scale > 0.0 ? start_combined.b / start_scale : 0.0;
+            qw_pdf_text_note_tail(extractor, end_point.x, end_point.y, dir_x,
+                                  dir_y, start_size, tail_text);
+        }
+    } else if (extractor->has_text_tail) {
+        /* No visible text, but the pen moved: do not turn the following gap
+         * into a space after an unseen glyph. */
+        extractor->text_tail_x = end_point.x;
+        extractor->text_tail_y = end_point.y;
+        extractor->text_tail_space = 1;
     }
     if (!state->font_is_type3 &&
         !(state->font != NULL && state->font->embed_data != NULL &&
           state->font->embed_size > 0u)) {
         qw_pdf_matrix_translate(&state->text_matrix, advance, 0);
     }
+    extractor->in_text_show = 0;
     qw_buffer_free(&utf8);
 }
 

@@ -127,6 +127,7 @@ add_library(quirewise_pdf ${QW_LIBRARY_TYPE}
     src/pdf_text_image.c
     src/pdf_text_path.c
     src/pdf_text_font.c
+    src/pdf_text_spacing.c
     src/pdf_text_shading.c
     src/pdf_ps.c
     src/pdf_encoding.c
@@ -278,6 +279,14 @@ if(BUILD_TESTING)
         QW_PDF_SCALED_TEXT="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/scaled_text.pdf"
         QW_PDF_KERNED_TEXT="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kerned_text.pdf")
     add_test(NAME quirewise_pdf_text COMMAND quirewise_pdf_text_test)
+
+    add_executable(quirewise_pdf_tex_spacing_test tests/pdf_tex_spacing_test.c)
+    target_compile_features(quirewise_pdf_tex_spacing_test PRIVATE c_std_11)
+    target_link_libraries(quirewise_pdf_tex_spacing_test PRIVATE Quirewise::Pdf)
+    target_compile_definitions(quirewise_pdf_tex_spacing_test PRIVATE
+        QW_PDF_TEX_SPACING_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+    add_test(NAME quirewise_pdf_tex_spacing
+             COMMAND quirewise_pdf_tex_spacing_test)
 
     add_executable(quirewise_pdf_image_test tests/pdf_image_test.c)
     target_compile_features(quirewise_pdf_image_test PRIVATE c_std_11)

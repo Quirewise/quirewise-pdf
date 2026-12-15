@@ -107,6 +107,20 @@ typedef struct QwPdfExtractor {
     size_t run_count;
     size_t run_capacity;
 
+    /* End of the last non-empty text run in page space. Used to recognise a
+     * word gap between two positioned text runs (for example a TeX TJ array)
+     * without turning kerning or a new line into a space. */
+    int has_text_tail;
+    int text_tail_space;
+    double text_tail_x;
+    double text_tail_y;
+    double text_tail_dir_x;
+    double text_tail_dir_y;
+    double text_tail_size;
+    /* Glyph images painted while showing a string are part of the same text
+     * run and must not break the word-gap tail. */
+    int in_text_show;
+
     int warned_no_tounicode;
     QwPdfPathState path;
 } QwPdfExtractor;
@@ -174,5 +188,9 @@ QW_PDF_TEXT_LOCAL void qw_pdf_decode_ccitt(QwPdfExtractor *extractor, QwPdfObj *
 /* Path rasterisation helpers shared with shading/content. */
 QW_PDF_TEXT_LOCAL void qw_pdf_paint_shape2(QwPdfExtractor *extractor, const QwPdfPoint *fill_points, const size_t *fill_start, size_t fill_subpaths, size_t fill_total, int even_odd, int have_fill, const QwPdfPoint *stroke_points, const size_t *stroke_start, size_t stroke_subpaths, size_t stroke_total, uint32_t fill_colour, uint32_t stroke_colour, double min_x, double min_y, double max_x, double max_y);
 QW_PDF_TEXT_LOCAL uint32_t qw_pdf_rgb_stroke_color(const QwPdfGState *state);
+
+/* Word-gap recognition between positioned text runs (pdf_text_spacing.c). */
+QW_PDF_TEXT_LOCAL int qw_pdf_text_word_gap(const QwPdfExtractor *extractor, const QwPdfFont *font, double start_x, double start_y, double dir_x, double dir_y, double current_size, const uint8_t *text, size_t text_size);
+QW_PDF_TEXT_LOCAL void qw_pdf_text_note_tail(QwPdfExtractor *extractor, double end_x, double end_y, double dir_x, double dir_y, double effective_size, const char *last_text);
 
 #endif /* QW_PDF_TEXT_PRIVATE_H */
