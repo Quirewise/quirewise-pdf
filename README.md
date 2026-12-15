@@ -65,6 +65,19 @@ soft mask or a mirrored CTM (the result is emitted as PNG) (single filter or fil
 | Repair | R1 rebuilds a missing or damaged xref by scanning objects; R2 keeps pages/content that still parse; R3 rebuilds the page tree from orphan `/Type /Page` objects (also used for nested CAJ/CEB/PDZ PDFs) |
 | Pass-through | with no repair and no page range the reader keeps the original bytes; `PDF → PDF` writes them back byte-identically |
 
+### Encryption facts and print permission
+
+The parser contract (`quirewise/pdf/internal/pdf_internal.h`) records which
+password slot authenticated the session and the effective print permission.
+`qw_pdf_crypt_session()` reports none/user/owner; `qw_pdf_crypt_print_permission()`
+reports unknown/allowed/reduced-quality/denied. A locked or wrong-password
+document has no session and therefore an unknown permission; an owner session
+is allowed; a user session follows `/P` bit 3 and, for R3 and later, bit 12
+(low-quality-only printing). An empty supplied password is tried only as the
+user password. The permission is unknown when `/P` or the revision cannot be
+interpreted, and unknown must not be treated as allowed. `/PrintScaling` is a
+viewer preference, not a permission bit.
+
 ## Writer
 
 | Target | ID | Views | Tier | Quality | Preserves |
