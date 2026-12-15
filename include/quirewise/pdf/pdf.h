@@ -18,6 +18,7 @@
  */
 
 #include "quirewise/core/core.h"
+#include "quirewise/pdf/pdf_model.h"
 
 #ifdef __cplusplus
 extern "C" {
