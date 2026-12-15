@@ -244,6 +244,14 @@ if(BUILD_TESTING)
     target_include_directories(quirewise_pdf_type1_test PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(quirewise_pdf_type1_test PRIVATE Quirewise::Pdf)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
+        # GNU ld wraps malloc/realloc inside the static library so the test can
+        # inject allocation failures without a test hook in the library.
+        target_link_options(quirewise_pdf_type1_test PRIVATE
+            "-Wl,--wrap=malloc" "-Wl,--wrap=realloc")
+        target_compile_definitions(quirewise_pdf_type1_test PRIVATE
+            QW_PDF_TYPE1_TEST_WRAP_ALLOC=1)
+    endif()
     add_test(NAME quirewise_pdf_type1_test COMMAND quirewise_pdf_type1_test)
 
     add_executable(quirewise_pdf_font_test tests/pdf_font_test.c)

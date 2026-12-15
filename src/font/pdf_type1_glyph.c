@@ -50,6 +50,7 @@ typedef struct T1Builder {
     QwPdfType1Glyph *glyph;
     double x;
     double y;
+    /* Set once the current contour has a point; moveto only updates x/y. */
     int open;
 } T1Builder;
 
@@ -429,10 +430,11 @@ static int t1_push_point(T1Builder *builder, double x, double y) {
     return 1;
 }
 
-static void t1_close_contour(T1Builder *builder) {
+static int t1_close_contour(T1Builder *builder) {
     QwPdfType1Glyph *glyph = builder->glyph;
     if (!builder->open || glyph->count == 0u) {
-        return;
+        builder->open = 0;
+        return 1;
     }
     if (glyph->contour_count == glyph->contour_capacity) {
         size_t capacity =
@@ -440,29 +442,52 @@ static void t1_close_contour(T1Builder *builder) {
         size_t *grown =
             (size_t *)realloc(glyph->contour_end, capacity * sizeof(size_t));
         if (grown == NULL) {
-            return;
+            return 0;
         }
         glyph->contour_end = grown;
         glyph->contour_capacity = capacity;
     }
     glyph->contour_end[glyph->contour_count++] = glyph->count - 1u;
     builder->open = 0;
+    return 1;
 }
 
-static void t1_move_to(T1Builder *builder, double dx, double dy) {
-    t1_close_contour(builder);
+/*
+ * The move point is the first vertex of the contour it starts. Recording it
+ * lazily on the first drawing operator keeps consecutive movetos and empty
+ * contours from turning into degenerate one-point contours, while every
+ * non-empty contour still begins at its true start point. Without that vertex
+ * the implicit closing edge runs from the last point back to the second one
+ * and the filled polygon loses area (a square starts at 45,000 instead of
+ * 90,000).
+ */
+static int t1_move_to(T1Builder *builder, double dx, double dy) {
+    if (!t1_close_contour(builder)) {
+        return 0;
+    }
     builder->x += dx;
     builder->y += dy;
+    return 1;
 }
 
-static void t1_line_to(T1Builder *builder, double dx, double dy) {
+static int t1_begin_contour(T1Builder *builder) {
+    if (builder->open) {
+        return 1;
+    }
+    return t1_push_point(builder, builder->x, builder->y);
+}
+
+static int t1_line_to(T1Builder *builder, double dx, double dy) {
+    if (!t1_begin_contour(builder)) {
+        return 0;
+    }
     builder->x += dx;
     builder->y += dy;
-    (void)t1_push_point(builder, builder->x, builder->y);
+    return t1_push_point(builder, builder->x, builder->y);
 }
 
-static void t1_curve_to(T1Builder *builder, double dx1, double dy1, double dx2,
-                        double dy2, double dx3, double dy3) {
+static int t1_curve_to(T1Builder *builder, double dx1, double dy1, double dx2,
+                       double dy2, double dx3, double dy3) {
     double x0 = builder->x;
     double y0 = builder->y;
     double x1 = x0 + dx1;
@@ -472,6 +497,9 @@ static void t1_curve_to(T1Builder *builder, double dx1, double dy1, double dx2,
     double x3 = x2 + dx3;
     double y3 = y2 + dy3;
     int segment;
+    if (!t1_begin_contour(builder)) {
+        return 0;
+    }
     for (segment = 1; segment <= T1_CURVE_SEGMENTS; segment++) {
         double t = (double)segment / (double)T1_CURVE_SEGMENTS;
         double mt = 1.0 - t;
@@ -479,11 +507,14 @@ static void t1_curve_to(T1Builder *builder, double dx1, double dy1, double dx2,
         double b = 3.0 * mt * mt * t;
         double c = 3.0 * mt * t * t;
         double d = t * t * t;
-        (void)t1_push_point(builder, a * x0 + b * x1 + c * x2 + d * x3,
-                            a * y0 + b * y1 + c * y2 + d * y3);
+        if (!t1_push_point(builder, a * x0 + b * x1 + c * x2 + d * x3,
+                           a * y0 + b * y1 + c * y2 + d * y3)) {
+            return 0;
+        }
     }
     builder->x = x3;
     builder->y = y3;
+    return 1;
 }
 
 static int t1_run_charstring(T1State *state, const uint8_t *data, size_t size,
@@ -597,28 +628,37 @@ static int t1_run_charstring(T1State *state, const uint8_t *data, size_t size,
             if (state->count < 2u) {
                 return 0;
             }
-            t1_move_to(builder, state->stack[state->count - 2u],
-                       state->stack[state->count - 1u]);
+            if (!t1_move_to(builder, state->stack[state->count - 2u],
+                            state->stack[state->count - 1u])) {
+                return 0;
+            }
             state->count = 0;
             break;
         case 22u: /* hmoveto */
             if (state->count < 1u) {
                 return 0;
             }
-            t1_move_to(builder, state->stack[state->count - 1u], 0.0);
+            if (!t1_move_to(builder, state->stack[state->count - 1u], 0.0)) {
+                return 0;
+            }
             state->count = 0;
             break;
         case 4u: /* vmoveto */
             if (state->count < 1u) {
                 return 0;
             }
-            t1_move_to(builder, 0.0, state->stack[state->count - 1u]);
+            if (!t1_move_to(builder, 0.0, state->stack[state->count - 1u])) {
+                return 0;
+            }
             state->count = 0;
             break;
         case 5u: { /* rlineto */
             size_t i;
             for (i = 0; i + 1u < state->count; i += 2u) {
-                t1_line_to(builder, state->stack[i], state->stack[i + 1u]);
+                if (!t1_line_to(builder, state->stack[i],
+                                state->stack[i + 1u])) {
+                    return 0;
+                }
             }
             state->count = 0;
             break;
@@ -630,9 +670,13 @@ static int t1_run_charstring(T1State *state, const uint8_t *data, size_t size,
             for (i = 0; i < state->count; i++) {
                 double delta = state->stack[i];
                 if (horizontal) {
-                    t1_line_to(builder, delta, 0.0);
+                    if (!t1_line_to(builder, delta, 0.0)) {
+                        return 0;
+                    }
                 } else {
-                    t1_line_to(builder, 0.0, delta);
+                    if (!t1_line_to(builder, 0.0, delta)) {
+                        return 0;
+                    }
                 }
                 horizontal = !horizontal;
             }
@@ -642,9 +686,12 @@ static int t1_run_charstring(T1State *state, const uint8_t *data, size_t size,
         case 8u: { /* rrcurveto */
             size_t i;
             for (i = 0; i + 5u < state->count; i += 6u) {
-                t1_curve_to(builder, state->stack[i], state->stack[i + 1u],
-                            state->stack[i + 2u], state->stack[i + 3u],
-                            state->stack[i + 4u], state->stack[i + 5u]);
+                if (!t1_curve_to(builder, state->stack[i],
+                                 state->stack[i + 1u], state->stack[i + 2u],
+                                 state->stack[i + 3u], state->stack[i + 4u],
+                                 state->stack[i + 5u])) {
+                    return 0;
+                }
             }
             state->count = 0;
             break;
@@ -652,13 +699,19 @@ static int t1_run_charstring(T1State *state, const uint8_t *data, size_t size,
         case 24u: { /* rcurveline */
             size_t i = 0;
             while (i + 7u < state->count) {
-                t1_curve_to(builder, state->stack[i], state->stack[i + 1u],
-                            state->stack[i + 2u], state->stack[i + 3u],
-                            state->stack[i + 4u], state->stack[i + 5u]);
+                if (!t1_curve_to(builder, state->stack[i],
+                                 state->stack[i + 1u], state->stack[i + 2u],
+                                 state->stack[i + 3u], state->stack[i + 4u],
+                                 state->stack[i + 5u])) {
+                    return 0;
+                }
                 i += 6u;
             }
             if (i + 1u < state->count) {
-                t1_line_to(builder, state->stack[i], state->stack[i + 1u]);
+                if (!t1_line_to(builder, state->stack[i],
+                                state->stack[i + 1u])) {
+                    return 0;
+                }
             }
             state->count = 0;
             break;
@@ -666,13 +719,19 @@ static int t1_run_charstring(T1State *state, const uint8_t *data, size_t size,
         case 25u: { /* rlinecurve */
             size_t i = 0;
             while (i + 3u < state->count) {
-                t1_line_to(builder, state->stack[i], state->stack[i + 1u]);
+                if (!t1_line_to(builder, state->stack[i],
+                                state->stack[i + 1u])) {
+                    return 0;
+                }
                 i += 2u;
             }
             if (i + 5u < state->count) {
-                t1_curve_to(builder, state->stack[i], state->stack[i + 1u],
-                            state->stack[i + 2u], state->stack[i + 3u],
-                            state->stack[i + 4u], state->stack[i + 5u]);
+                if (!t1_curve_to(builder, state->stack[i],
+                                 state->stack[i + 1u], state->stack[i + 2u],
+                                 state->stack[i + 3u], state->stack[i + 4u],
+                                 state->stack[i + 5u])) {
+                    return 0;
+                }
             }
             state->count = 0;
             break;
@@ -684,9 +743,11 @@ static int t1_run_charstring(T1State *state, const uint8_t *data, size_t size,
                 dx1 = state->stack[i++];
             }
             while (i + 3u < state->count) {
-                t1_curve_to(builder, dx1, state->stack[i],
-                            state->stack[i + 1u], state->stack[i + 2u], 0.0,
-                            state->stack[i + 3u]);
+                if (!t1_curve_to(builder, dx1, state->stack[i],
+                                 state->stack[i + 1u], state->stack[i + 2u],
+                                 0.0, state->stack[i + 3u])) {
+                    return 0;
+                }
                 dx1 = 0.0;
                 i += 4u;
             }
@@ -700,9 +761,11 @@ static int t1_run_charstring(T1State *state, const uint8_t *data, size_t size,
                 dy1 = state->stack[i++];
             }
             while (i + 3u < state->count) {
-                t1_curve_to(builder, state->stack[i], dy1,
-                            state->stack[i + 1u], state->stack[i + 2u],
-                            state->stack[i + 3u], 0.0);
+                if (!t1_curve_to(builder, state->stack[i], dy1,
+                                 state->stack[i + 1u], state->stack[i + 2u],
+                                 state->stack[i + 3u], 0.0)) {
+                    return 0;
+                }
                 dy1 = 0.0;
                 i += 4u;
             }
@@ -719,13 +782,17 @@ static int t1_run_charstring(T1State *state, const uint8_t *data, size_t size,
                 int last_group = (state->count - i) == 5u;
                 double extra = last_group ? state->stack[i + 4u] : 0.0;
                 if (horizontal) {
-                    t1_curve_to(builder, state->stack[i], 0.0,
-                                state->stack[i + 1u], state->stack[i + 2u],
-                                extra, state->stack[i + 3u]);
+                    if (!t1_curve_to(builder, state->stack[i], 0.0,
+                                     state->stack[i + 1u], state->stack[i + 2u],
+                                     extra, state->stack[i + 3u])) {
+                        return 0;
+                    }
                 } else {
-                    t1_curve_to(builder, 0.0, state->stack[i],
-                                state->stack[i + 1u], state->stack[i + 2u],
-                                state->stack[i + 3u], extra);
+                    if (!t1_curve_to(builder, 0.0, state->stack[i],
+                                     state->stack[i + 1u], state->stack[i + 2u],
+                                     state->stack[i + 3u], extra)) {
+                        return 0;
+                    }
                 }
                 horizontal = !horizontal;
                 i += last_group ? 5u : 4u;
@@ -734,7 +801,9 @@ static int t1_run_charstring(T1State *state, const uint8_t *data, size_t size,
             break;
         }
         case 9u: /* closepath */
-            t1_close_contour(builder);
+            if (!t1_close_contour(builder)) {
+                return 0;
+            }
             state->count = 0;
             break;
         case 10u: /* callsubr */
@@ -752,7 +821,9 @@ static int t1_run_charstring(T1State *state, const uint8_t *data, size_t size,
         case 11u: /* return */
             return 1;
         case 14u: { /* endchar (may carry the seac accent) */
-            t1_close_contour(builder);
+            if (!t1_close_contour(builder)) {
+                return 0;
+            }
             state->count = 0;
             return 1;
         }
@@ -845,7 +916,9 @@ static int t1_run_charstring(T1State *state, const uint8_t *data, size_t size,
             return 0;
         }
     }
-    t1_close_contour(builder);
+    if (!t1_close_contour(builder)) {
+        return 0;
+    }
     return 1;
 }
 
@@ -958,7 +1031,9 @@ int qw_pdf_type1_glyph_outline(const uint8_t *data, size_t size, uint32_t gid,
     glyph->units_per_em = 1000;
     ok = t1_run_charstring(&state, charstring + font.len_iv,
                            charstring_size - font.len_iv, 0u);
-    t1_close_contour(&builder);
+    if (ok) {
+        ok = t1_close_contour(&builder);
+    }
     free(charstring);
     free(owned);
     if (!ok) {
