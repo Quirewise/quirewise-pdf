@@ -747,6 +747,28 @@ static void check_rejections(QwirContext *context,
             qwir_snapshot_release(variant);
         }
     }
+    /* Non-integer pixel dimensions in the resource itself. */
+    {
+        CHECK(mutate_begin(context, base, &txn) == QWIR_OK);
+        CHECK(set_pixels(txn, handles.resource, "width", 16.5) == QWIR_OK);
+        variant = mutate_commit(txn);
+        CHECK(variant != NULL);
+        if (variant != NULL) {
+            expect_rejection(context, variant, "pdf/ir_image_alignment");
+            qwir_snapshot_release(variant);
+        }
+    }
+    /* Zero pixel dimension. */
+    {
+        CHECK(mutate_begin(context, base, &txn) == QWIR_OK);
+        CHECK(set_pixels(txn, handles.resource, "height", 0.0) == QWIR_OK);
+        variant = mutate_commit(txn);
+        CHECK(variant != NULL);
+        if (variant != NULL) {
+            expect_rejection(context, variant, "pdf/ir_image_size");
+            qwir_snapshot_release(variant);
+        }
+    }
     /* Image leaves the page (x=590 + 16 > 595). */
     {
         CHECK(mutate_begin(context, base, &txn) == QWIR_OK);
