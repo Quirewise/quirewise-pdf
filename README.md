@@ -197,8 +197,9 @@ model into the PDF library and installs `include/quirewise/pdf/pdf_edit.h` plus
 the `Quirewise::PdfEdit` interface target (linking `Quirewise::Pdf`). With the
 option off, the default library's public headers, exported symbols and ABI are
 unchanged (still 142 exported `qw_pdf_*` symbols in a shared build, and
-`pdf_edit.h` is not installed); turning it on adds nineteen `qw_pdf_edit_*`
-exports (ten image-edit D1 symbols and nine text-provenance D2 symbols).
+`pdf_edit.h` is not installed); turning it on adds twenty-eight `qw_pdf_edit_*`
+exports (ten image-edit D1 symbols, nine text-provenance D2 symbols and nine
+replace/delete/history D3 symbols; 170 `qw_pdf_*` total).
 
 ```c
 #include "quirewise/pdf/pdf_edit.h"
@@ -242,8 +243,10 @@ new image while all other content bytes and resource entries stay as they
 were. Unselected draws on the same page and every unselected page keep their
 original image, content and resource objects, so sharing is preserved rather
 than flattened. Editing an array `/Contents` clones only the affected stream
-and the array. Draw ids and order do not change across edits; a rejected edit
-leaves the editor and its future output unchanged.
+and the array. Grayscale/replace/replace-all keep draw ids and enumeration
+order; deletion removes only the target slot (remaining draws keep their ids,
+so gaps are possible) and undo restores the original slot/id. A rejected edit
+leaves the editor, history and its future output unchanged.
 
 When the original `/Name` token is a plain PDF name, the fresh resource name is
 chosen at the same byte length (for example `/Im1` becomes `/Q01`), so the
@@ -325,6 +328,75 @@ Form scope/resources/Matrix mapping,
 page-tree inherited resources, missing-font unknown mapping with warnings,
 EMPTY pages, complex-layout fallback warnings, and the W3C dummy and RFC 2616
 historical PDFs.
+
+### Replace/delete draws, shared replace-all and bounded undo/redo (D3A)
+
+`qw_pdf_edit_replace_draw_rgba8()` accepts a `QwPdfEditRgba8` block
+(`width`, `height`, top-down tight `RGBA8` bytes, exact byte length) and
+replaces one draw with a caller-owned opaque image. Width/height must equal
+the draw's image dimensions and every alpha byte must be 255; mismatches,
+non-opaque pixels and `width*height*4` overflow are rejected before mutation
+(`pdf/edit_size_mismatch`, `pdf/edit_alpha_not_opaque`,
+`pdf/edit_rgba_overflow`). No alpha is dropped, no soft mask is synthesized
+and no JPEG is created: the new image is an unfiltered 8-bit DeviceRGB XObject
+(also when the original was DeviceGray). Only the target draw is rebound via
+a fresh same-length resource name; the old image object, unselected draws/pages
+and all text/font bytes stay intact.
+
+`qw_pdf_edit_delete_draw()` removes one draw's visible painting for any
+enumerated direct draw (including unsupported image kinds — no image decode is
+needed). Only the target `/Name Do` bytes are replaced by equal-length spaces,
+so all other content bytes, q/Q state, text operators, source offsets and
+resources remain unchanged; page/resources/XObject/content objects are cloned
+COW and no XObject entry is pruned. In-session, surviving draws keep their
+`instance_id`/`draw_index` (gaps are allowed after deletion; `draw_at()` is
+dense over live draws, `find_draw()` rejects the removed id until undo). A
+written/reopened editor recomputes dense slots from the remaining draws,
+because PDF stores no editor-slot ids.
+
+`qw_pdf_edit_replace_all_rgba8()` locates the target draw's image object and
+rebinds **every** enumerated direct draw in the document referencing that
+object, with the same RGBA8/dimension/opacity rules applied to all affected
+draws before anything is mutated. One new shared DeviceRGB image object is
+created; no per-draw image copies are made. Each affected page is cloned COW
+and every affected `/Name` token is rewritten to a fresh same-length resource
+name bound to that one new image. Old resource entries stay bound to the old
+image object, so old image bytes and any non-enumerated users (for example
+Form XObjects) are preserved. All affected pages commit atomically as one
+history revision; a failure on any reference changes nothing.
+
+History is bounded linear in-memory undo/redo:
+`qw_pdf_edit_undo()`, `qw_pdf_edit_redo()`, `qw_pdf_edit_can_undo()`,
+`qw_pdf_edit_can_redo()`, `qw_pdf_edit_history_info()` and
+`qw_pdf_edit_set_history_limit()` (default 8 undoable steps, hard maximum 64;
+0 disables undo). Every successful grayscale/replace/delete/replace-all adds
+one revision; failed operations never advance history or clear redo. The
+initial state is revision 0; new edits get monotonically increasing revision
+ids, undo/redo restore a previous/next state's revision id, and a new edit
+after undo clears the redo branch. At the bound the oldest state is reclaimed,
+the caller report gets warning `pdf/edit_history_truncated`, and
+`history_info.dropped_state_count` increases. Empty undo/redo returns
+`QW_STATUS_ERR_EMPTY` with `pdf/edit_history_empty` and changes nothing.
+Restoring a revision restores page dictionaries/resources/content bytes, draw
+enumeration and D2 text semantics; already-returned independent text snapshots
+remain readable.
+
+**Persistence gap:** history/redo/revision ids exist only in memory. A written
+PDF reopens as the current image/text/edit state and remains editable, but its
+history starts at revision 0. Cross-process undo/redo or a persisted edit
+journal is not implemented in D3A.
+
+`tests/pdf_edit_d3_test.c` exercises every operation on the M2 Chinese/list
+page (two shared image draws), including exact D2 text-record/glyph/cluster/
+font fidelity, token-only byte changes, write/reopen, stable slots, bounded
+undo/redo and failure no-pollution; multipage replace-all uses the
+self-authored `two-pages-shared` fixture, gray replace and array delete use
+self-authored D1 fixtures, and unsupported-image behavior uses the
+self-authored `unsupported-and-nested` fixture. A separate old ABI3 CLI run on
+the written outputs confirms identical text/geometry and pixel changes only in
+the intended image blocks (the target block for replace/delete, both shared
+blocks for replace-all, and undo/redo byte-identical to the corresponding
+states).
 
 
 ## Composition: merge and split
@@ -484,6 +556,12 @@ public `qw_pdf_*` symbols are exported, while internal prefixes such as
   `/Contents` text array, Form and inherited-resource provenance, missing-font
   unknowns, EMPTY/bad-argument behavior, complex-layout fallback warnings, and
   independent W3C/RFC text mapping.
+- `quirewise_pdf_edit_d3` — replace one draw with opaque RGBA8 (pattern bytes,
+  alpha/size/overflow rejection), delete a shared-image draw (target block
+  gone, sibling/text unchanged, slot gaps and undo restore), replace-all with
+  one shared image object on M2 and on the two-page shared fixture, exact D2
+  text/font records and content-token checks, write/reopen, history bounds,
+  redo clearing, revision monotonicity and failed-operation isolation.
 - `quirewise_pdf_ccitt` — Group 4 fixture decoding, PNG payload equality and
   the CCITT image round trip.
 - `quirewise_pdf_jbig2` — JBIG2 image embedded in a PDF decoded back to PNG

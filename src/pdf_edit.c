@@ -16,6 +16,44 @@
 #include "pdf_edit_private.h"
 #include "pdf_text_private.h"
 
+typedef struct QwPeDrawSlot {
+    size_t page_index;
+    size_t content_index;
+    size_t content_offset;
+    size_t slot;
+} QwPeDrawSlot;
+
+/* One complete page mutable state stored in a revision checkpoint. */
+typedef struct QwPePageState {
+    QwPdfObj *dict;
+    QwPdfObj *resources;
+    QwBuffer content;
+} QwPePageState;
+
+typedef struct QwPeRevision {
+    QwPePageState *pages;
+    size_t page_count;
+    uint64_t revision;
+} QwPeRevision;
+
+/* Bounded linear revision list. states[current] is the live state. */
+typedef struct QwPeHistory {
+    QwPeRevision *states;
+    size_t count;
+    size_t capacity;
+    size_t current;
+    size_t limit; /* max undoable steps */
+    uint64_t next_revision;
+    size_t dropped_state_count;
+    size_t cleared_redo_count;
+} QwPeHistory;
+
+typedef struct QwPePageReplacement {
+    size_t page_index;
+    QwPdfObj *dict;
+    QwPdfObj *resources;
+} QwPePageReplacement;
+
 struct QwPdfEdit {
     QwArena *arena;
     QwPdfDocument *document;
@@ -23,7 +61,18 @@ struct QwPdfEdit {
     size_t draw_count;
     size_t draw_capacity;
     int draws_valid;
+    QwPeDrawSlot *slots;
+    size_t slot_count;
+    size_t slot_capacity;
+    int slots_initialized;
+    QwPeHistory history;
 };
+
+static QwStatus qw_pe_history_init(QwPdfEdit *edit, QwReport *report);
+static void qw_pe_history_destroy(QwPdfEdit *edit);
+static QwStatus qw_pe_commit_page_replacements(
+    QwPdfEdit *edit, const QwPePageReplacement *replacements,
+    size_t replacement_count, QwReport *report);
 
 /* --------------------------------------------------------- diagnostics ---- */
 
@@ -675,6 +724,106 @@ static int qw_pe_append_stream(QwPdfObj *stream, QwPdfEditDraw **draws,
     return status;
 }
 
+/* ------------------------------------------------------- stable draw slots --- */
+
+static int qw_pe_slot_find(const QwPdfEdit *edit, size_t page_index,
+                           size_t content_index, size_t content_offset,
+                           size_t *out_slot) {
+    size_t index;
+    for (index = 0u; index < edit->slot_count; index++) {
+        const QwPeDrawSlot *slot = &edit->slots[index];
+        if (slot->page_index == page_index &&
+            slot->content_index == content_index &&
+            slot->content_offset == content_offset) {
+            if (out_slot != NULL) {
+                *out_slot = slot->slot;
+            }
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static QwStatus qw_pe_slot_add(QwPdfEdit *edit, size_t page_index,
+                               size_t content_index, size_t content_offset,
+                               size_t slot) {
+    if (edit->slot_count == edit->slot_capacity) {
+        size_t grown_capacity =
+            edit->slot_capacity != 0u ? edit->slot_capacity * 2u : 16u;
+        QwPeDrawSlot *grown = (QwPeDrawSlot *)realloc(
+            edit->slots, grown_capacity * sizeof(QwPeDrawSlot));
+        if (grown == NULL) {
+            return QW_STATUS_ERR_OUT_OF_MEMORY;
+        }
+        edit->slots = grown;
+        edit->slot_capacity = grown_capacity;
+    }
+    edit->slots[edit->slot_count].page_index = page_index;
+    edit->slots[edit->slot_count].content_index = content_index;
+    edit->slots[edit->slot_count].content_offset = content_offset;
+    edit->slots[edit->slot_count].slot = slot;
+    edit->slot_count++;
+    return QW_STATUS_OK;
+}
+
+/* Assign each enumerated draw its stable per-page slot. Initial enumeration
+ * assigns slots in document order; later rebuilds match surviving draws by
+ * (page, content index, original token offset), which every D3 operation
+ * preserves. Deleted slots stay in the registry so undo/redo restore the
+ * original ids. Only an unreachable fallback (a future operation that does
+ * not preserve offsets) allocates a new slot. */
+static QwStatus qw_pe_assign_stable_slots(QwPdfEdit *edit,
+                                          QwPdfEditDraw *draws,
+                                          size_t draw_count) {
+    size_t index;
+    if (!edit->slots_initialized) {
+        edit->slots_initialized = 1;
+        for (index = 0u; index < draw_count; index++) {
+            size_t slot = draws[index].draw_index;
+            QwStatus status =
+                qw_pe_slot_add(edit, draws[index].page_index,
+                               draws[index].content_index,
+                               draws[index].content_offset, slot);
+            if (status != QW_STATUS_OK) {
+                return status;
+            }
+            draws[index].draw_index = slot;
+            draws[index].instance_id = QW_PDF_EDIT_DRAW_ID(
+                draws[index].page_index, slot);
+        }
+        return QW_STATUS_OK;
+    }
+    for (index = 0u; index < draw_count; index++) {
+        size_t slot = 0u;
+        if (!qw_pe_slot_find(edit, draws[index].page_index,
+                             draws[index].content_index,
+                             draws[index].content_offset, &slot)) {
+            size_t j;
+            size_t next_slot = 0u;
+            for (j = 0u; j < edit->slot_count; j++) {
+                if (edit->slots[j].page_index == draws[index].page_index &&
+                    edit->slots[j].slot + 1u > next_slot) {
+                    next_slot = edit->slots[j].slot + 1u;
+                }
+            }
+            slot = next_slot;
+            {
+                QwStatus status =
+                    qw_pe_slot_add(edit, draws[index].page_index,
+                                   draws[index].content_index,
+                                   draws[index].content_offset, slot);
+                if (status != QW_STATUS_OK) {
+                    return status;
+                }
+            }
+        }
+        draws[index].draw_index = slot;
+        draws[index].instance_id =
+            QW_PDF_EDIT_DRAW_ID(draws[index].page_index, slot);
+    }
+    return QW_STATUS_OK;
+}
+
 /* -------------------------------------------------------------- rebuild --- */
 
 static QwStatus qw_pe_rebuild(QwPdfEdit *edit, QwReport *report) {
@@ -771,6 +920,14 @@ static QwStatus qw_pe_rebuild(QwPdfEdit *edit, QwReport *report) {
             draws[i].shared_page_count = page_hits;
         }
     }
+    {
+        QwStatus slot_status =
+            qw_pe_assign_stable_slots(edit, draws, draw_count);
+        if (slot_status != QW_STATUS_OK) {
+            free(draws);
+            return slot_status;
+        }
+    }
     free(edit->draws);
     edit->draws = draws;
     edit->draw_count = draw_count;
@@ -863,6 +1020,7 @@ QwStatus qw_pdf_edit_open(const uint8_t *data, size_t size,
     status = qw_pe_rebuild(edit, report);
     if (status != QW_STATUS_OK) {
         free(edit->draws);
+        free(edit->slots);
         qw_pdf_close(document);
         qw_arena_destroy(arena);
         return qw_pe_fail(report, status,
@@ -870,6 +1028,19 @@ QwStatus qw_pdf_edit_open(const uint8_t *data, size_t size,
                               ? "internal/out_of_memory"
                               : "pdf/edit_open_failed",
                           "cannot enumerate the document's direct image draws");
+    }
+    status = qw_pe_history_init(edit, report);
+    if (status != QW_STATUS_OK) {
+        free(edit->draws);
+        free(edit->slots);
+        qw_pe_history_destroy(edit);
+        qw_pdf_close(document);
+        qw_arena_destroy(arena);
+        return qw_pe_fail(report, status,
+                          status == QW_STATUS_ERR_OUT_OF_MEMORY
+                              ? "internal/out_of_memory"
+                              : "pdf/edit_open_failed",
+                          "cannot initialize the editor revision history");
     }
     *out_edit = edit;
     return QW_STATUS_OK;
@@ -880,6 +1051,8 @@ void qw_pdf_edit_close(QwPdfEdit *edit) {
         return;
     }
     free(edit->draws);
+    free(edit->slots);
+    qw_pe_history_destroy(edit);
     if (edit->document != NULL) {
         qw_pdf_close(edit->document);
     }
@@ -1114,9 +1287,9 @@ static int qw_pe_choose_resource_name(const QwPdfDict *xobjects,
                                       size_t capacity) {
     static const char digits[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
     size_t suffix;
-    if (desired_length >= 1u && desired_length <= 40u) {
+    if (desired_length >= 1u && desired_length <= 159u) {
         for (suffix = 1u; suffix < 36u * 36u * 36u * 36u; suffix++) {
-            char candidate[64];
+            char candidate[192];
             char encoded[64];
             size_t n = 0u;
             size_t value = suffix;
@@ -1206,16 +1379,368 @@ static QwStatus qw_pe_refresh_page_content(QwPdfEdit *edit, QwPdfPage *page) {
     return QW_STATUS_OK;
 }
 
-QwStatus qw_pdf_edit_grayscale(QwPdfEdit *edit, uint64_t instance_id,
-                               QwPdfEditChange *out_change,
-                               QwReport *report) {
-    QwPdfDocument *document;
-    QwPdfEditDraw draw;
-    QwPdfEditDraw *found = NULL;
-    uint8_t *pixels = NULL;
-    size_t pixel_size = 0u;
-    uint8_t *gray_pixels = NULL;
+/* --------------------------------------------------- history checkpoints --- */
+
+typedef struct QwPePreparedPage {
+    size_t page_index;
+    QwPdfObj *dict;
+    QwPdfObj *resources;
+    QwBuffer content; /* decoded page content for the replacement page */
+} QwPePreparedPage;
+
+static void qw_pe_revision_clear(QwPeRevision *revision) {
     size_t index;
+    if (revision == NULL) {
+        return;
+    }
+    if (revision->pages != NULL) {
+        for (index = 0u; index < revision->page_count; index++) {
+            qw_buffer_free(&revision->pages[index].content);
+        }
+        free(revision->pages);
+    }
+    memset(revision, 0, sizeof(*revision));
+}
+
+static void qw_pe_history_destroy(QwPdfEdit *edit) {
+    size_t index;
+    if (edit == NULL) {
+        return;
+    }
+    if (edit->history.states != NULL) {
+        for (index = 0u; index < edit->history.count; index++) {
+            qw_pe_revision_clear(&edit->history.states[index]);
+        }
+        free(edit->history.states);
+    }
+    memset(&edit->history, 0, sizeof(edit->history));
+}
+
+/* Capture all pages' current mutable state; prepared page replacements (if
+ * any) supply the post-operation dict/resources/content for those pages while
+ * all other pages are copied from the live document. Pure read of the doc. */
+static QwStatus qw_pe_capture_state(QwPdfEdit *edit, QwPeRevision *out,
+                                    uint64_t revision,
+                                    const QwPePreparedPage *prepared,
+                                    size_t prepared_count) {
+    size_t page_count = qw_pdf_page_count(edit->document);
+    size_t page_index;
+    size_t p;
+    memset(out, 0, sizeof(*out));
+    out->page_count = page_count;
+    out->revision = revision;
+    if (page_count == 0u) {
+        return QW_STATUS_OK;
+    }
+    out->pages = (QwPePageState *)calloc(page_count, sizeof(QwPePageState));
+    if (out->pages == NULL) {
+        return QW_STATUS_ERR_OUT_OF_MEMORY;
+    }
+    for (page_index = 0u; page_index < page_count; page_index++) {
+        const QwPdfPage *page = &edit->document->pages[page_index];
+        const QwPePreparedPage *replacement = NULL;
+        const uint8_t *content = NULL;
+        size_t content_size = 0u;
+        for (p = 0u; p < prepared_count; p++) {
+            if (prepared[p].page_index == page_index) {
+                replacement = &prepared[p];
+                break;
+            }
+        }
+        out->pages[page_index].dict =
+            replacement != NULL ? replacement->dict : page->dict;
+        out->pages[page_index].resources =
+            replacement != NULL ? replacement->resources : page->resources;
+        qw_buffer_init(&out->pages[page_index].content);
+        if (replacement != NULL) {
+            content = replacement->content.data;
+            content_size = replacement->content.size;
+        } else {
+            content = page->content.data;
+            content_size = page->content.size;
+        }
+        if (content_size != 0u &&
+            qw_buffer_append(&out->pages[page_index].content, content,
+                             content_size) != QW_STATUS_OK) {
+            qw_pe_revision_clear(out);
+            return QW_STATUS_ERR_OUT_OF_MEMORY;
+        }
+    }
+    return QW_STATUS_OK;
+}
+
+static QwStatus qw_pe_history_reserve(QwPdfEdit *edit, size_t needed) {
+    size_t capacity;
+    QwPeRevision *grown;
+    if (needed <= edit->history.capacity) {
+        return QW_STATUS_OK;
+    }
+    capacity = edit->history.capacity != 0u ? edit->history.capacity : 8u;
+    while (capacity < needed) {
+        capacity *= 2u;
+    }
+    grown = (QwPeRevision *)realloc(edit->history.states,
+                                    capacity * sizeof(QwPeRevision));
+    if (grown == NULL) {
+        return QW_STATUS_ERR_OUT_OF_MEMORY;
+    }
+    edit->history.states = grown;
+    edit->history.capacity = capacity;
+    return QW_STATUS_OK;
+}
+
+static QwStatus qw_pe_history_init(QwPdfEdit *edit, QwReport *report) {
+    QwStatus status;
+    QwPeRevision initial;
+    (void)report;
+    memset(&edit->history, 0, sizeof(edit->history));
+    edit->history.limit = QW_PDF_EDIT_HISTORY_DEFAULT_LIMIT;
+    edit->history.next_revision = 1u;
+    status = qw_pe_capture_state(edit, &initial, 0u, NULL, 0u);
+    if (status != QW_STATUS_OK) {
+        return status;
+    }
+    status = qw_pe_history_reserve(edit, 1u);
+    if (status != QW_STATUS_OK) {
+        qw_pe_revision_clear(&initial);
+        return status;
+    }
+    edit->history.states[0] = initial;
+    edit->history.count = 1u;
+    edit->history.current = 0u;
+    return QW_STATUS_OK;
+}
+
+/* Append an already-captured post-state (ownership transferred) after the
+ * current state, discard any redo branch, and reclaim oldest states to obey
+ * the bound. Must be called only after history capacity was reserved; this
+ * function cannot fail. */
+static void qw_pe_history_push_prepared(QwPdfEdit *edit, QwPeRevision *post,
+                                        QwReport *report) {
+    QwPeHistory *history = &edit->history;
+    size_t index;
+    size_t removed_redo = 0u;
+    int truncated = 0;
+    for (index = history->current + 1u; index < history->count; index++) {
+        qw_pe_revision_clear(&history->states[index]);
+        removed_redo++;
+    }
+    history->count = history->current + 1u;
+    history->cleared_redo_count += removed_redo;
+    history->states[history->count] = *post;
+    memset(post, 0, sizeof(*post));
+    history->count++;
+    history->current = history->count - 1u;
+    history->next_revision = history->states[history->current].revision + 1u;
+    while (history->count > history->limit + 1u) {
+        qw_pe_revision_clear(&history->states[0]);
+        if (history->count > 1u) {
+            memmove(&history->states[0], &history->states[1],
+                    (history->count - 1u) * sizeof(QwPeRevision));
+        }
+        history->count--;
+        if (history->current > 0u) {
+            history->current--;
+        }
+        history->dropped_state_count++;
+        truncated = 1;
+    }
+    if (truncated && report != NULL) {
+        (void)qw_report_add_warning(
+            report, QW_PDF_EDIT_HISTORY_TRUNCATED_WARNING,
+            "history bound reached; the oldest revision state was reclaimed",
+            NULL);
+    }
+}
+
+static QwStatus qw_pe_commit_page_replacements(
+    QwPdfEdit *edit, const QwPePageReplacement *replacements,
+    size_t replacement_count, QwReport *report) {
+    QwPePreparedPage *prepared = NULL;
+    QwPeRevision post;
+    QwStatus status = QW_STATUS_OK;
+    size_t page_count;
+    size_t index;
+    size_t other;
+
+    if (edit == NULL || replacements == NULL || replacement_count == 0u) {
+        return qw_pe_fail(report, QW_STATUS_ERR_INVALID_ARGUMENT,
+                          "pdf/edit_invalid_argument",
+                          "a non-empty page replacement list is required");
+    }
+    memset(&post, 0, sizeof(post));
+    page_count = qw_pdf_page_count(edit->document);
+    for (index = 0u; index < replacement_count; index++) {
+        if (replacements[index].page_index >= page_count ||
+            replacements[index].dict == NULL ||
+            replacements[index].resources == NULL) {
+            return qw_pe_fail(report, QW_STATUS_ERR_INVALID_ARGUMENT,
+                              "pdf/edit_invalid_argument",
+                              "invalid page replacement");
+        }
+        for (other = 0u; other < index; other++) {
+            if (replacements[other].page_index ==
+                replacements[index].page_index) {
+                return qw_pe_fail(report, QW_STATUS_ERR_INVALID_ARGUMENT,
+                                  "pdf/edit_invalid_argument",
+                                  "duplicate page replacement");
+            }
+        }
+    }
+    prepared = (QwPePreparedPage *)calloc(replacement_count,
+                                          sizeof(QwPePreparedPage));
+    if (prepared == NULL) {
+        return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                          "internal/out_of_memory",
+                          "cannot prepare edited page state");
+    }
+    /* Decode each replacement page's new content before touching the live
+     * document, so a failure here leaves every page and the history intact. */
+    for (index = 0u; index < replacement_count; index++) {
+        QwPdfPage temporary;
+        memset(&temporary, 0, sizeof(temporary));
+        temporary.dict = replacements[index].dict;
+        temporary.resources = replacements[index].resources;
+        status = qw_pe_refresh_page_content(edit, &temporary);
+        if (status != QW_STATUS_OK) {
+            for (other = 0u; other < index; other++) {
+                qw_buffer_free(&prepared[other].content);
+            }
+            free(prepared);
+            return qw_pe_fail(
+                report,
+                status == QW_STATUS_ERR_OUT_OF_MEMORY
+                    ? QW_STATUS_ERR_OUT_OF_MEMORY
+                    : QW_STATUS_ERR_FORMAT,
+                status == QW_STATUS_ERR_OUT_OF_MEMORY
+                    ? "internal/out_of_memory"
+                    : "pdf/edit_content_unsupported",
+                "cannot decode the replacement page content");
+        }
+        prepared[index].page_index = replacements[index].page_index;
+        prepared[index].dict = replacements[index].dict;
+        prepared[index].resources = replacements[index].resources;
+        prepared[index].content = temporary.content;
+    }
+    status = qw_pe_capture_state(edit, &post, edit->history.next_revision,
+                                 prepared, replacement_count);
+    if (status != QW_STATUS_OK) {
+        for (index = 0u; index < replacement_count; index++) {
+            qw_buffer_free(&prepared[index].content);
+        }
+        free(prepared);
+        return qw_pe_fail(report, status, "internal/out_of_memory",
+                          "cannot retain the post-edit revision state");
+    }
+    status = qw_pe_history_reserve(edit, edit->history.current + 2u);
+    if (status != QW_STATUS_OK) {
+        qw_pe_revision_clear(&post);
+        for (index = 0u; index < replacement_count; index++) {
+            qw_buffer_free(&prepared[index].content);
+        }
+        free(prepared);
+        return qw_pe_fail(report, status, "internal/out_of_memory",
+                          "cannot grow the revision history");
+    }
+    /* Commit: no allocation or external call can fail from here on. */
+    for (index = 0u; index < replacement_count; index++) {
+        QwPdfPage *page =
+            &edit->document->pages[prepared[index].page_index];
+        qw_buffer_free(&page->content);
+        page->content = prepared[index].content;
+        memset(&prepared[index].content, 0, sizeof(prepared[index].content));
+        page->dict = prepared[index].dict;
+        page->resources = prepared[index].resources;
+    }
+    free(prepared);
+    qw_pe_history_push_prepared(edit, &post, report);
+    edit->draws_valid = 0;
+    status = qw_pe_rebuild(edit, report);
+    if (status != QW_STATUS_OK) {
+        /* Mutation and history are committed; enumeration retries lazily. */
+        edit->draws_valid = 0;
+    }
+    return QW_STATUS_OK;
+}
+
+static QwStatus qw_pe_apply_history_state(QwPdfEdit *edit,
+                                          size_t target_index,
+                                          QwReport *report) {
+    QwPeHistory *history = &edit->history;
+    QwPeRevision *state;
+    QwBuffer *copies = NULL;
+    size_t page_count;
+    size_t index;
+    QwStatus status;
+    if (target_index >= history->count) {
+        return qw_pe_fail(report, QW_STATUS_ERR_INVALID_ARGUMENT,
+                          "pdf/edit_invalid_argument",
+                          "history target index is out of range");
+    }
+    state = &history->states[target_index];
+    page_count = qw_pdf_page_count(edit->document);
+    if (state->page_count != page_count) {
+        return qw_pe_fail(report, QW_STATUS_ERR_INTERNAL,
+                          "pdf/edit_invalid_argument",
+                          "history page count does not match the document");
+    }
+    if (page_count != 0u) {
+        copies = (QwBuffer *)calloc(page_count, sizeof(QwBuffer));
+        if (copies == NULL) {
+            return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                              "internal/out_of_memory",
+                              "cannot allocate restored page contents");
+        }
+    }
+    for (index = 0u; index < page_count; index++) {
+        qw_buffer_init(&copies[index]);
+        if (state->pages[index].content.size != 0u &&
+            qw_buffer_append(&copies[index], state->pages[index].content.data,
+                             state->pages[index].content.size) !=
+                QW_STATUS_OK) {
+            size_t clean;
+            for (clean = 0u; clean < page_count; clean++) {
+                qw_buffer_free(&copies[clean]);
+            }
+            free(copies);
+            return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                              "internal/out_of_memory",
+                              "cannot copy restored page contents");
+        }
+    }
+    /* Commit: swap in fully prepared buffers; no later step can fail. */
+    for (index = 0u; index < page_count; index++) {
+        QwPdfPage *page = &edit->document->pages[index];
+        qw_buffer_free(&page->content);
+        page->content = copies[index];
+        page->dict = state->pages[index].dict;
+        page->resources = state->pages[index].resources;
+    }
+    free(copies);
+    history->current = target_index;
+    edit->draws_valid = 0;
+    status = qw_pe_rebuild(edit, report);
+    if (status != QW_STATUS_OK) {
+        edit->draws_valid = 0;
+    }
+    return QW_STATUS_OK;
+}
+
+/* ----------------------------------------------------------- write ops --- */
+
+/*
+ * Shared COW body for single-draw replacement (grayscale and RGBA8). The
+ * caller has already validated the target draw, produced new_pixels in
+ * new_components samples, and checked editable/dimensions. All replacement
+ * objects are built and registered before commit_page_replacements() changes
+ * the live page; that helper also captures the post-state and advances the
+ * history exactly once.
+ */
+static QwStatus qw_pe_cow_replace_one_draw(
+    QwPdfEdit *edit, const QwPdfEditDraw *draw, const uint8_t *new_pixels,
+    size_t new_pixel_size, int new_components, QwPdfEditChange *out_change,
+    QwReport *report) {
+    QwPdfDocument *document = edit->document;
     QwPdfPage *page;
     QwPdfObj *resources;
     QwPdfObj *xobjects;
@@ -1240,14 +1765,260 @@ QwStatus qw_pdf_edit_grayscale(QwPdfEdit *edit, uint64_t instance_id,
     uint8_t *new_content_bytes;
     size_t new_content_size;
     QwPdfEditChange change;
+    QwPePageReplacement replacement;
+    QwStatus status;
+
+    memset(&change, 0, sizeof(change));
+    memset(&decoded_stream, 0, sizeof(decoded_stream));
+    memset(&new_content_buffer, 0, sizeof(new_content_buffer));
+    page = &document->pages[draw->page_index];
+    resources = qw_pdf_resolve(document, page->resources);
+    xobjects = resources != NULL && resources->kind == QW_PDF_DICT
+                   ? qw_pdf_dict_get(document, resources, "XObject")
+                   : NULL;
+    xobjects = qw_pdf_resolve(document, xobjects);
+    original_contents = qw_pdf_dict_get(document, page->dict, "Contents");
+    status = qw_pe_resolve_contents(document, page->dict, &streams,
+                                    &stream_count, &container_object,
+                                    &contents_supported);
+    if (status != QW_STATUS_OK) {
+        return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                          "internal/out_of_memory",
+                          "cannot inspect page content streams");
+    }
+    if (resources == NULL || resources->kind != QW_PDF_DICT ||
+        xobjects == NULL || xobjects->kind != QW_PDF_DICT ||
+        original_contents == NULL || !contents_supported ||
+        draw->content_index >= stream_count) {
+        free(streams);
+        return qw_pe_fail(report, QW_STATUS_ERR_UNSUPPORTED,
+                          "pdf/edit_content_unsupported",
+                          "the page content/resources are not the supported "
+                          "stream/array-of-streams plus dictionary shape");
+    }
+    target_stream = streams[draw->content_index];
+    free(streams);
+    if (target_stream == NULL || target_stream->object_number !=
+                                     draw->content_object) {
+        return qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
+                          "pdf/edit_content_unsupported",
+                          "the draw no longer matches its content stream");
+    }
+    if (!qw_pe_read_stream_decoded(document, target_stream, &decoded_stream)) {
+        qw_buffer_free(&decoded_stream);
+        return qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
+                          "pdf/edit_decode_failed",
+                          "cannot decode the target content stream");
+    }
+    if (draw->content_offset >= decoded_stream.size ||
+        decoded_stream.data[draw->content_offset] != '/') {
+        qw_buffer_free(&decoded_stream);
+        return qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
+                          "pdf/edit_content_unsupported",
+                          "the recorded draw offset is not a name token");
+    }
+    memset(&lexer, 0, sizeof(lexer));
+    lexer.data = decoded_stream.data;
+    lexer.size = decoded_stream.size;
+    lexer.position = draw->content_offset;
+    lexer.arena = edit->arena;
+    token_name = qw_pdf_read_name(&lexer);
+    token_size = lexer.position - draw->content_offset;
+    if (token_name == NULL || draw->resource_name == NULL ||
+        strcmp(token_name, draw->resource_name) != 0 || token_size == 0u) {
+        qw_buffer_free(&decoded_stream);
+        return qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
+                          "pdf/edit_content_unsupported",
+                          "the recorded resource name does not match the "
+                          "content token");
+    }
+    if (!qw_pe_choose_resource_name(&xobjects->value.dict,
+                                    token_size > 1u ? token_size - 1u : 0u,
+                                    new_name, sizeof(new_name))) {
+        qw_buffer_free(&decoded_stream);
+        return qw_pe_fail(report, QW_STATUS_ERR_RESOURCE_LIMIT,
+                          "pdf/edit_content_unsupported",
+                          "cannot allocate a fresh XObject resource name");
+    }
+
+    new_image = qw_pe_new_image_stream(edit, draw->width, draw->height,
+                                       new_components, new_pixels,
+                                       new_pixel_size);
+    if (new_image == NULL) {
+        qw_buffer_free(&decoded_stream);
+        return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                          "internal/out_of_memory",
+                          "cannot allocate the replacement image XObject");
+    }
+    new_xobjects = qw_pe_clone_dict(edit, xobjects);
+    if (new_xobjects == NULL ||
+        qw_pe_dict_set(edit, &new_xobjects->value.dict, new_name, new_image) !=
+            QW_STATUS_OK) {
+        qw_buffer_free(&decoded_stream);
+        return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                          "internal/out_of_memory",
+                          "cannot clone the XObject resource dictionary");
+    }
+    new_resources = qw_pe_clone_dict(edit, resources);
+    if (new_resources == NULL ||
+        qw_pe_dict_set(edit, &new_resources->value.dict, "XObject",
+                       new_xobjects) != QW_STATUS_OK) {
+        qw_buffer_free(&decoded_stream);
+        return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                          "internal/out_of_memory",
+                          "cannot clone the page resource dictionary");
+    }
+    qw_buffer_init(&new_content_buffer);
+    if (draw->content_offset > 0u) {
+        if (qw_buffer_append(&new_content_buffer, decoded_stream.data,
+                             draw->content_offset) != QW_STATUS_OK) {
+            qw_buffer_free(&new_content_buffer);
+            qw_buffer_free(&decoded_stream);
+            return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                              "internal/out_of_memory",
+                              "cannot build the edited content stream");
+        }
+    }
+    if (qw_buffer_append_byte(&new_content_buffer, '/') != QW_STATUS_OK ||
+        qw_buffer_append(&new_content_buffer, new_name, strlen(new_name)) !=
+            QW_STATUS_OK ||
+        qw_buffer_append(&new_content_buffer,
+                         decoded_stream.data + draw->content_offset + token_size,
+                         decoded_stream.size - draw->content_offset -
+                             token_size) != QW_STATUS_OK) {
+        qw_buffer_free(&new_content_buffer);
+        qw_buffer_free(&decoded_stream);
+        return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                          "internal/out_of_memory",
+                          "cannot build the edited content stream");
+    }
+    new_content_size = new_content_buffer.size;
+    new_content_bytes =
+        (uint8_t *)qw_arena_alloc(edit->arena, new_content_size, 1);
+    if (new_content_bytes == NULL) {
+        qw_buffer_free(&new_content_buffer);
+        qw_buffer_free(&decoded_stream);
+        return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                          "internal/out_of_memory",
+                          "cannot retain the edited content stream");
+    }
+    memcpy(new_content_bytes, new_content_buffer.data, new_content_size);
+    qw_buffer_free(&new_content_buffer);
+    qw_buffer_free(&decoded_stream);
+
+    new_content_stream =
+        qw_pe_new_stream(edit, new_content_bytes, new_content_size);
+    if (new_content_stream == NULL) {
+        return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                          "internal/out_of_memory",
+                          "cannot allocate the edited content stream");
+    }
+    if (original_contents->kind == QW_PDF_STREAM) {
+        new_contents = new_content_stream;
+    } else if (original_contents->kind == QW_PDF_ARRAY) {
+        size_t item;
+        new_contents = qw_pdf_new_obj(document->arena, QW_PDF_ARRAY);
+        if (new_contents == NULL) {
+            return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                              "internal/out_of_memory",
+                              "cannot allocate the edited content array");
+        }
+        new_contents->value.array.count = original_contents->value.array.count;
+        new_contents->value.array.items = (QwPdfObj **)qw_arena_alloc(
+            document->arena,
+            new_contents->value.array.count * sizeof(QwPdfObj *),
+            sizeof(void *));
+        if (new_contents->value.array.items == NULL) {
+            return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                              "internal/out_of_memory",
+                              "cannot clone the edited content array");
+        }
+        for (item = 0u; item < new_contents->value.array.count; item++) {
+            new_contents->value.array.items[item] =
+                original_contents->value.array.items[item];
+        }
+        new_contents->value.array.items[draw->content_index] =
+            new_content_stream;
+    } else {
+        return qw_pe_fail(report, QW_STATUS_ERR_UNSUPPORTED,
+                          "pdf/edit_content_unsupported",
+                          "the page /Contents is not a stream or array");
+    }
+    new_page = qw_pe_clone_dict(edit, page->dict);
+    if (new_page == NULL ||
+        qw_pe_dict_set(edit, &new_page->value.dict, "Resources",
+                       new_resources) != QW_STATUS_OK ||
+        qw_pe_dict_set(edit, &new_page->value.dict, "Contents",
+                       new_contents) != QW_STATUS_OK) {
+        return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                          "internal/out_of_memory",
+                          "cannot clone the edited page dictionary");
+    }
+    /* Register in dependency-safe order; failures here leave the live page
+     * untouched (only unreachable arena objects may remain). */
+    if ((status = (QwStatus)qw_pe_register_object(edit, new_image)) !=
+            QW_STATUS_OK ||
+        (status = (QwStatus)qw_pe_register_object(edit, new_xobjects)) !=
+            QW_STATUS_OK ||
+        (status = (QwStatus)qw_pe_register_object(edit, new_resources)) !=
+            QW_STATUS_OK ||
+        (status = (QwStatus)qw_pe_register_object(edit, new_content_stream)) !=
+            QW_STATUS_OK ||
+        (original_contents->kind == QW_PDF_ARRAY &&
+         (status = (QwStatus)qw_pe_register_object(edit, new_contents)) !=
+             QW_STATUS_OK) ||
+        (status = (QwStatus)qw_pe_register_object(edit, new_page)) !=
+            QW_STATUS_OK) {
+        return qw_pe_fail(report, status,
+                          status == QW_STATUS_ERR_OUT_OF_MEMORY
+                              ? "internal/out_of_memory"
+                              : "pdf/edit_write_failed",
+                          "cannot register the edited objects");
+    }
+
+    memset(&replacement, 0, sizeof(replacement));
+    replacement.page_index = draw->page_index;
+    replacement.dict = new_page;
+    replacement.resources = new_resources;
+    status = qw_pe_commit_page_replacements(edit, &replacement, 1u, report);
+    if (status != QW_STATUS_OK) {
+        return status;
+    }
+    change.instance_id = draw->instance_id;
+    if (strlen(new_name) + 1u <= sizeof(change.new_resource_name)) {
+        strcpy(change.new_resource_name, new_name);
+    }
+    change.new_page_object = new_page->object_number;
+    change.new_image_object = new_image->object_number;
+    change.new_content_object = new_content_stream->object_number;
+    change.new_contents_object =
+        original_contents->kind == QW_PDF_STREAM
+            ? new_content_stream->object_number
+            : new_contents->object_number;
+    change.new_resources_object = new_resources->object_number;
+    change.new_xobject_dict_object = new_xobjects->object_number;
+    change.content_offset = draw->content_offset;
+    if (out_change != NULL) {
+        *out_change = change;
+    }
+    return QW_STATUS_OK;
+}
+
+QwStatus qw_pdf_edit_grayscale(QwPdfEdit *edit, uint64_t instance_id,
+                               QwPdfEditChange *out_change,
+                               QwReport *report) {
+    QwPdfEditDraw draw;
+    QwPdfEditDraw *found = NULL;
+    uint8_t *pixels = NULL;
+    size_t pixel_size = 0u;
+    uint8_t *gray_pixels = NULL;
+    size_t index;
     QwStatus status;
 
     if (edit == NULL) {
         return qw_pe_fail(report, QW_STATUS_ERR_INVALID_ARGUMENT,
                           "pdf/edit_invalid_argument", "edit must be non-NULL");
     }
-    document = edit->document;
-    memset(&change, 0, sizeof(change));
     if (qw_pe_ensure_draws(edit, report) != QW_STATUS_OK) {
         return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
                           "internal/out_of_memory",
@@ -1304,7 +2075,350 @@ QwStatus qw_pdf_edit_grayscale(QwPdfEdit *edit, uint64_t instance_id,
     } else {
         memcpy(gray_pixels, pixels, pixel_size);
     }
+    return qw_pe_cow_replace_one_draw(edit, &draw, gray_pixels, pixel_size,
+                                      draw.components, out_change, report);
+}
 
+/* Validate an opaque RGBA8 input block's shape/overflow/byte length without
+ * touching the editor. Returns the pixel count and derived RGB byte count. */
+static QwStatus qw_pe_rgba_shape(const QwPdfEditRgba8 *rgba,
+                                 uint64_t *out_pixels, size_t *out_rgb_size,
+                                 QwReport *report) {
+    uint64_t pixels;
+    if (rgba == NULL || rgba->pixels == NULL) {
+        return qw_pe_fail(report, QW_STATUS_ERR_INVALID_ARGUMENT,
+                          "pdf/edit_invalid_argument",
+                          "RGBA8 block and its pixels must be non-NULL");
+    }
+    if (rgba->width == 0u || rgba->height == 0u) {
+        return qw_pe_fail(report, QW_STATUS_ERR_INVALID_ARGUMENT,
+                          "pdf/edit_invalid_argument",
+                          "RGBA8 dimensions must be non-zero");
+    }
+    pixels = (uint64_t)rgba->width * (uint64_t)rgba->height;
+    if (pixels > (uint64_t)SIZE_MAX / 4u) {
+        return qw_pe_fail(report, QW_STATUS_ERR_RESOURCE_LIMIT,
+                          QW_PDF_EDIT_RGBA_OVERFLOW_ERROR,
+                          "RGBA8 width*height*4 overflows the addressable "
+                          "size");
+    }
+    if (rgba->size != (size_t)pixels * 4u) {
+        char message[224];
+        snprintf(message, sizeof(message),
+                 "RGBA8 block size is %zu bytes, expected %zu (%u x %u x 4)",
+                 rgba->size, (size_t)pixels * 4u, rgba->width, rgba->height);
+        return qw_pe_fail(report, QW_STATUS_ERR_INVALID_ARGUMENT,
+                          QW_PDF_EDIT_SIZE_ERROR, message);
+    }
+    if (out_pixels != NULL) {
+        *out_pixels = pixels;
+    }
+    if (out_rgb_size != NULL) {
+        *out_rgb_size = (size_t)pixels * 3u;
+    }
+    return QW_STATUS_OK;
+}
+
+/* Require every alpha byte to be 255, then convert RGBA -> tight RGB in the
+ * editor arena. Returns INVALID_ARGUMENT for NULL outputs; alpha failures are
+ * UNSUPPORTED/pdf/edit_alpha_not_opaque before any allocation. */
+static QwStatus qw_pe_rgba_to_rgb(QwPdfEdit *edit, const QwPdfEditRgba8 *rgba,
+                                  uint64_t pixel_count, uint8_t **out_rgb,
+                                  size_t *out_rgb_size, QwReport *report) {
+    uint64_t index;
+    uint8_t *rgb;
+    size_t rgb_size;
+    if (out_rgb == NULL || out_rgb_size == NULL || pixel_count == 0u ||
+        pixel_count > (uint64_t)SIZE_MAX / 3u) {
+        return qw_pe_fail(report, QW_STATUS_ERR_INVALID_ARGUMENT,
+                          "pdf/edit_invalid_argument",
+                          "invalid RGBA8 conversion outputs");
+    }
+    for (index = 0u; index < pixel_count; index++) {
+        if (rgba->pixels[index * 4u + 3u] != 255u) {
+            char message[192];
+            snprintf(message, sizeof(message),
+                     "RGBA8 pixel %llu has alpha %u; only fully opaque "
+                     "alpha == 255 is supported",
+                     (unsigned long long)index,
+                     (unsigned)rgba->pixels[index * 4u + 3u]);
+            return qw_pe_fail(report, QW_STATUS_ERR_UNSUPPORTED,
+                              QW_PDF_EDIT_ALPHA_ERROR, message);
+        }
+    }
+    rgb_size = (size_t)pixel_count * 3u;
+    rgb = (uint8_t *)qw_arena_alloc(edit->arena, rgb_size, 1);
+    if (rgb == NULL) {
+        return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                          "internal/out_of_memory",
+                          "cannot allocate opaque RGB replacement samples");
+    }
+    for (index = 0u; index < pixel_count; index++) {
+        rgb[index * 3u + 0u] = rgba->pixels[index * 4u + 0u];
+        rgb[index * 3u + 1u] = rgba->pixels[index * 4u + 1u];
+        rgb[index * 3u + 2u] = rgba->pixels[index * 4u + 2u];
+    }
+    *out_rgb = rgb;
+    *out_rgb_size = rgb_size;
+    return QW_STATUS_OK;
+}
+
+QwStatus qw_pdf_edit_replace_draw_rgba8(QwPdfEdit *edit,
+                                        uint64_t instance_id,
+                                        const QwPdfEditRgba8 *rgba,
+                                        QwPdfEditChange *out_change,
+                                        QwReport *report) {
+    QwPdfEditDraw draw;
+    QwPdfEditDraw *found = NULL;
+    uint64_t pixel_count = 0u;
+    size_t rgb_size = 0u;
+    uint8_t *rgb = NULL;
+    size_t index;
+    QwStatus status;
+
+    if (edit == NULL) {
+        return qw_pe_fail(report, QW_STATUS_ERR_INVALID_ARGUMENT,
+                          "pdf/edit_invalid_argument", "edit must be non-NULL");
+    }
+    status = qw_pe_rgba_shape(rgba, &pixel_count, &rgb_size, report);
+    if (status != QW_STATUS_OK) {
+        return status;
+    }
+    if (qw_pe_ensure_draws(edit, report) != QW_STATUS_OK) {
+        return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                          "internal/out_of_memory",
+                          "cannot enumerate draws before replacing");
+    }
+    for (index = 0u; index < edit->draw_count; index++) {
+        if (edit->draws[index].instance_id == instance_id) {
+            found = &edit->draws[index];
+            break;
+        }
+    }
+    if (found == NULL) {
+        char message[160];
+        snprintf(message, sizeof(message),
+                 "draw instance id %llu was not found",
+                 (unsigned long long)instance_id);
+        return qw_pe_fail(report, QW_STATUS_ERR_INVALID_ARGUMENT,
+                          "pdf/edit_not_found", message);
+    }
+    draw = *found;
+    if (!draw.editable) {
+        char message[256];
+        snprintf(message, sizeof(message),
+                 "draw %llu image object %lld is not editable: %s",
+                 (unsigned long long)instance_id, draw.image_object,
+                 draw.unsupported_reason != NULL ? draw.unsupported_reason
+                                                 : "unsupported image kind");
+        return qw_pe_fail(report, QW_STATUS_ERR_UNSUPPORTED,
+                          "pdf/edit_image_unsupported", message);
+    }
+    if (draw.width != rgba->width || draw.height != rgba->height) {
+        char message[224];
+        snprintf(message, sizeof(message),
+                 "RGBA8 block is %ux%u but target draw image is %ux%u; "
+                 "replacement must keep the original dimensions",
+                 rgba->width, rgba->height, draw.width, draw.height);
+        return qw_pe_fail(report, QW_STATUS_ERR_INVALID_ARGUMENT,
+                          QW_PDF_EDIT_SIZE_ERROR, message);
+    }
+    status = qw_pe_rgba_to_rgb(edit, rgba, pixel_count, &rgb, &rgb_size,
+                               report);
+    if (status != QW_STATUS_OK) {
+        return status;
+    }
+    return qw_pe_cow_replace_one_draw(edit, &draw, rgb, rgb_size, 3,
+                                      out_change, report);
+}
+
+/* ------------------------------------------------ delete / replace-all --- */
+
+/*
+ * Validate the `/Name Do` instruction region at name_offset/token_size.
+ * The recorded operator must still be the literal two-byte `Do` token, at
+ * least separated from the name by PDF whitespace only. This is used by
+ * deletion (which blanks the region) and replace-all (which rewrites the name
+ * with an equal-length token); malformed or drifted content is rejected
+ * before any page mutation.
+ */
+static int qw_pe_validate_do_region(const uint8_t *data, size_t size,
+                                    size_t name_offset, size_t token_size,
+                                    size_t operator_offset) {
+    size_t index;
+    if (data == NULL || name_offset > size || token_size > size - name_offset ||
+        operator_offset < name_offset ||
+        operator_offset - name_offset < token_size ||
+        operator_offset > size || size - operator_offset < 2u ||
+        data[name_offset] != '/' ||
+        data[operator_offset] != 'D' || data[operator_offset + 1u] != 'o') {
+        return 0;
+    }
+    for (index = name_offset + token_size; index < operator_offset; index++) {
+        uint8_t c = data[index];
+        if (!(c == 0x00u || c == 0x09u || c == 0x0au || c == 0x0cu ||
+              c == 0x0du || c == 0x20u)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Read-only validation of one affected draw's content token and Do region;
+ * used by replace-all's all-references validation pass before any new object
+ * is created. */
+static QwStatus qw_pe_validate_draw_rewrite_token(
+    QwPdfEdit *edit, const QwPdfEditDraw *draw, size_t *out_token_size,
+    QwReport *report) {
+    QwPdfDocument *document = edit->document;
+    QwPdfPage *page = &document->pages[draw->page_index];
+    QwPdfObj *resources = qw_pdf_resolve(document, page->resources);
+    QwPdfObj *xobjects = resources != NULL && resources->kind == QW_PDF_DICT
+                             ? qw_pdf_dict_get(document, resources, "XObject")
+                             : NULL;
+    QwPdfObj *contents = qw_pdf_dict_get(document, page->dict, "Contents");
+    QwPdfObj **streams = NULL;
+    size_t stream_count = 0u;
+    long long container_object = 0;
+    int supported = 0;
+    QwPdfObj *stream;
+    QwBuffer decoded;
+    QwPdfContentLexer lexer;
+    const char *token_name;
+    size_t token_size;
+    QwStatus status;
+
+    memset(&decoded, 0, sizeof(decoded));
+    xobjects = qw_pdf_resolve(document, xobjects);
+    if (resources == NULL || resources->kind != QW_PDF_DICT ||
+        xobjects == NULL || xobjects->kind != QW_PDF_DICT ||
+        contents == NULL) {
+        return qw_pe_fail(report, QW_STATUS_ERR_UNSUPPORTED,
+                          "pdf/edit_content_unsupported",
+                          "the page content/resources shape cannot be cloned");
+    }
+    status = qw_pe_resolve_contents(document, page->dict, &streams,
+                                    &stream_count, &container_object,
+                                    &supported);
+    if (status != QW_STATUS_OK) {
+        return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                          "internal/out_of_memory",
+                          "cannot inspect page content streams");
+    }
+    if (!supported || draw->content_index >= stream_count) {
+        free(streams);
+        return qw_pe_fail(report, QW_STATUS_ERR_UNSUPPORTED,
+                          "pdf/edit_content_unsupported",
+                          "the page /Contents is not a supported stream "
+                          "array");
+    }
+    stream = streams[draw->content_index];
+    free(streams);
+    if (stream == NULL || stream->object_number != draw->content_object) {
+        return qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
+                          "pdf/edit_content_unsupported",
+                          "the draw no longer matches its content stream");
+    }
+    if (!qw_pe_read_stream_decoded(document, stream, &decoded)) {
+        qw_buffer_free(&decoded);
+        return qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
+                          "pdf/edit_decode_failed",
+                          "cannot decode the affected content stream");
+    }
+    if (draw->content_offset >= decoded.size ||
+        decoded.data[draw->content_offset] != '/') {
+        qw_buffer_free(&decoded);
+        return qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
+                          "pdf/edit_content_unsupported",
+                          "the recorded draw offset is not a name token");
+    }
+    memset(&lexer, 0, sizeof(lexer));
+    lexer.data = decoded.data;
+    lexer.size = decoded.size;
+    lexer.position = draw->content_offset;
+    lexer.arena = edit->arena;
+    token_name = qw_pdf_read_name(&lexer);
+    token_size = lexer.position - draw->content_offset;
+    if (token_name == NULL || draw->resource_name == NULL ||
+        strcmp(token_name, draw->resource_name) != 0 || token_size == 0u ||
+        !qw_pe_validate_do_region(decoded.data, decoded.size,
+                                  draw->content_offset, token_size,
+                                  draw->operator_offset)) {
+        qw_buffer_free(&decoded);
+        return qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
+                          "pdf/edit_content_unsupported",
+                          "the recorded /Name Do instruction no longer "
+                          "matches the affected draw");
+    }
+    qw_buffer_free(&decoded);
+    if (out_token_size != NULL) {
+        *out_token_size = token_size;
+    }
+    return QW_STATUS_OK;
+}
+
+QwStatus qw_pdf_edit_delete_draw(QwPdfEdit *edit, uint64_t instance_id,
+                                 QwPdfEditChange *out_change,
+                                 QwReport *report) {
+    QwPdfDocument *document;
+    QwPdfEditDraw draw;
+    QwPdfEditDraw *found = NULL;
+    QwPdfPage *page;
+    QwPdfObj *resources;
+    QwPdfObj *xobjects;
+    QwPdfObj *original_contents;
+    QwPdfObj *target_stream;
+    QwPdfObj **streams = NULL;
+    size_t stream_count = 0u;
+    long long container_object = 0;
+    int contents_supported = 0;
+    QwBuffer decoded;
+    QwPdfContentLexer lexer;
+    const char *token_name;
+    size_t token_size;
+    size_t erase_start;
+    size_t erase_end;
+    size_t index;
+    QwBuffer new_buffer;
+    uint8_t *new_bytes;
+    size_t new_size;
+    QwPdfObj *new_xobjects;
+    QwPdfObj *new_resources;
+    QwPdfObj *new_content_stream;
+    QwPdfObj *new_contents;
+    QwPdfObj *new_page;
+    QwPdfEditChange change;
+    QwPePageReplacement replacement;
+    QwStatus status;
+
+    memset(&decoded, 0, sizeof(decoded));
+    memset(&new_buffer, 0, sizeof(new_buffer));
+    memset(&change, 0, sizeof(change));
+    if (edit == NULL) {
+        return qw_pe_fail(report, QW_STATUS_ERR_INVALID_ARGUMENT,
+                          "pdf/edit_invalid_argument", "edit must be non-NULL");
+    }
+    if (qw_pe_ensure_draws(edit, report) != QW_STATUS_OK) {
+        return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                          "internal/out_of_memory",
+                          "cannot enumerate draws before deleting");
+    }
+    for (index = 0u; index < edit->draw_count; index++) {
+        if (edit->draws[index].instance_id == instance_id) {
+            found = &edit->draws[index];
+            break;
+        }
+    }
+    if (found == NULL) {
+        char message[160];
+        snprintf(message, sizeof(message),
+                 "draw instance id %llu was not found",
+                 (unsigned long long)instance_id);
+        return qw_pe_fail(report, QW_STATUS_ERR_INVALID_ARGUMENT,
+                          "pdf/edit_not_found", message);
+    }
+    draw = *found;
+    document = edit->document;
     page = &document->pages[draw.page_index];
     resources = qw_pdf_resolve(document, page->resources);
     xobjects = resources != NULL && resources->kind == QW_PDF_DICT
@@ -1332,122 +2446,82 @@ QwStatus qw_pdf_edit_grayscale(QwPdfEdit *edit, uint64_t instance_id,
     }
     target_stream = streams[draw.content_index];
     free(streams);
-    if (target_stream == NULL || target_stream->object_number !=
-                                     draw.content_object) {
+    if (target_stream == NULL ||
+        target_stream->object_number != draw.content_object) {
         return qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
                           "pdf/edit_content_unsupported",
                           "the draw no longer matches its content stream");
     }
-    qw_buffer_init(&decoded_stream);
-    if (!qw_pe_read_stream_decoded(document, target_stream, &decoded_stream)) {
-        qw_buffer_free(&decoded_stream);
+    if (!qw_pe_read_stream_decoded(document, target_stream, &decoded)) {
+        qw_buffer_free(&decoded);
         return qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
                           "pdf/edit_decode_failed",
                           "cannot decode the target content stream");
     }
-    if (draw.content_offset >= decoded_stream.size ||
-        decoded_stream.data[draw.content_offset] != '/') {
-        qw_buffer_free(&decoded_stream);
+    if (draw.content_offset >= decoded.size ||
+        decoded.data[draw.content_offset] != '/') {
+        qw_buffer_free(&decoded);
         return qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
                           "pdf/edit_content_unsupported",
                           "the recorded draw offset is not a name token");
     }
     memset(&lexer, 0, sizeof(lexer));
-    lexer.data = decoded_stream.data;
-    lexer.size = decoded_stream.size;
+    lexer.data = decoded.data;
+    lexer.size = decoded.size;
     lexer.position = draw.content_offset;
     lexer.arena = edit->arena;
     token_name = qw_pdf_read_name(&lexer);
     token_size = lexer.position - draw.content_offset;
     if (token_name == NULL || draw.resource_name == NULL ||
         strcmp(token_name, draw.resource_name) != 0 || token_size == 0u) {
-        qw_buffer_free(&decoded_stream);
+        qw_buffer_free(&decoded);
         return qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
                           "pdf/edit_content_unsupported",
                           "the recorded resource name does not match the "
                           "content token");
     }
-    if (!qw_pe_choose_resource_name(&xobjects->value.dict,
-                                    token_size > 1u ? token_size - 1u : 0u,
-                                    new_name, sizeof(new_name))) {
-        qw_buffer_free(&decoded_stream);
-        return qw_pe_fail(report, QW_STATUS_ERR_RESOURCE_LIMIT,
+    if (!qw_pe_validate_do_region(decoded.data, decoded.size,
+                                  draw.content_offset, token_size,
+                                  draw.operator_offset)) {
+        qw_buffer_free(&decoded);
+        return qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
                           "pdf/edit_content_unsupported",
-                          "cannot allocate a fresh XObject resource name");
+                          "the recorded /Name Do instruction cannot be "
+                          "neutralized safely");
     }
+    erase_start = draw.content_offset;
+    erase_end = draw.operator_offset + 2u;
+    qw_buffer_init(&new_buffer);
+    if (qw_buffer_append(&new_buffer, decoded.data, decoded.size) !=
+        QW_STATUS_OK) {
+        qw_buffer_free(&new_buffer);
+        qw_buffer_free(&decoded);
+        return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                          "internal/out_of_memory",
+                          "cannot build the deleted-draw content stream");
+    }
+    for (index = erase_start; index < erase_end; index++) {
+        new_buffer.data[index] = 0x20u;
+    }
+    new_bytes =
+        (uint8_t *)qw_arena_alloc(edit->arena, new_buffer.size, 1);
+    if (new_bytes == NULL) {
+        qw_buffer_free(&new_buffer);
+        qw_buffer_free(&decoded);
+        return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                          "internal/out_of_memory",
+                          "cannot retain the deleted-draw content stream");
+    }
+    memcpy(new_bytes, new_buffer.data, new_buffer.size);
+    new_size = new_buffer.size;
+    qw_buffer_free(&new_buffer);
+    qw_buffer_free(&decoded);
 
-    /* Build every replacement object before changing the live page. */
-    new_image = qw_pe_new_image_stream(edit, draw.width, draw.height,
-                                       draw.components, gray_pixels,
-                                       pixel_size);
-    if (new_image == NULL) {
-        qw_buffer_free(&decoded_stream);
-        return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
-                          "internal/out_of_memory",
-                          "cannot allocate the edited image XObject");
-    }
-    new_xobjects = qw_pe_clone_dict(edit, xobjects);
-    if (new_xobjects == NULL ||
-        qw_pe_dict_set(edit, &new_xobjects->value.dict, new_name, new_image) !=
-            QW_STATUS_OK) {
-        qw_buffer_free(&decoded_stream);
-        return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
-                          "internal/out_of_memory",
-                          "cannot clone the XObject resource dictionary");
-    }
-    new_resources = qw_pe_clone_dict(edit, resources);
-    if (new_resources == NULL ||
-        qw_pe_dict_set(edit, &new_resources->value.dict, "XObject",
-                       new_xobjects) != QW_STATUS_OK) {
-        qw_buffer_free(&decoded_stream);
-        return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
-                          "internal/out_of_memory",
-                          "cannot clone the page resource dictionary");
-    }
-    qw_buffer_init(&new_content_buffer);
-    if (draw.content_offset > 0u) {
-        if (qw_buffer_append(&new_content_buffer, decoded_stream.data,
-                             draw.content_offset) != QW_STATUS_OK) {
-            qw_buffer_free(&new_content_buffer);
-            qw_buffer_free(&decoded_stream);
-            return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
-                              "internal/out_of_memory",
-                              "cannot build the edited content stream");
-        }
-    }
-    if (qw_buffer_append_byte(&new_content_buffer, '/') != QW_STATUS_OK ||
-        qw_buffer_append(&new_content_buffer, new_name, strlen(new_name)) !=
-            QW_STATUS_OK ||
-        qw_buffer_append(&new_content_buffer,
-                         decoded_stream.data + draw.content_offset + token_size,
-                         decoded_stream.size - draw.content_offset -
-                             token_size) != QW_STATUS_OK) {
-        qw_buffer_free(&new_content_buffer);
-        qw_buffer_free(&decoded_stream);
-        return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
-                          "internal/out_of_memory",
-                          "cannot build the edited content stream");
-    }
-    new_content_size = new_content_buffer.size;
-    new_content_bytes = (uint8_t *)qw_arena_alloc(edit->arena,
-                                                  new_content_size, 1);
-    if (new_content_bytes == NULL) {
-        qw_buffer_free(&new_content_buffer);
-        qw_buffer_free(&decoded_stream);
-        return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
-                          "internal/out_of_memory",
-                          "cannot retain the edited content stream");
-    }
-    memcpy(new_content_bytes, new_content_buffer.data, new_content_size);
-    qw_buffer_free(&new_content_buffer);
-    qw_buffer_free(&decoded_stream);
-
-    new_content_stream = qw_pe_new_stream(edit, new_content_bytes,
-                                          new_content_size);
+    new_content_stream = qw_pe_new_stream(edit, new_bytes, new_size);
     if (new_content_stream == NULL) {
         return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
                           "internal/out_of_memory",
-                          "cannot allocate the edited content stream");
+                          "cannot allocate the deleted-draw content stream");
     }
     if (original_contents->kind == QW_PDF_STREAM) {
         new_contents = new_content_stream;
@@ -1457,7 +2531,7 @@ QwStatus qw_pdf_edit_grayscale(QwPdfEdit *edit, uint64_t instance_id,
         if (new_contents == NULL) {
             return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
                               "internal/out_of_memory",
-                              "cannot allocate the edited content array");
+                              "cannot allocate the deleted-draw content array");
         }
         new_contents->value.array.count = original_contents->value.array.count;
         new_contents->value.array.items = (QwPdfObj **)qw_arena_alloc(
@@ -1467,7 +2541,7 @@ QwStatus qw_pdf_edit_grayscale(QwPdfEdit *edit, uint64_t instance_id,
         if (new_contents->value.array.items == NULL) {
             return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
                               "internal/out_of_memory",
-                              "cannot clone the edited content array");
+                              "cannot clone the deleted-draw content array");
         }
         for (item = 0u; item < new_contents->value.array.count; item++) {
             new_contents->value.array.items[item] =
@@ -1480,21 +2554,21 @@ QwStatus qw_pdf_edit_grayscale(QwPdfEdit *edit, uint64_t instance_id,
                           "pdf/edit_content_unsupported",
                           "the page /Contents is not a stream or array");
     }
+    new_xobjects = qw_pe_clone_dict(edit, xobjects);
+    new_resources = qw_pe_clone_dict(edit, resources);
     new_page = qw_pe_clone_dict(edit, page->dict);
-    if (new_page == NULL ||
+    if (new_xobjects == NULL || new_resources == NULL || new_page == NULL ||
+        qw_pe_dict_set(edit, &new_resources->value.dict, "XObject",
+                       new_xobjects) != QW_STATUS_OK ||
         qw_pe_dict_set(edit, &new_page->value.dict, "Resources",
                        new_resources) != QW_STATUS_OK ||
         qw_pe_dict_set(edit, &new_page->value.dict, "Contents",
                        new_contents) != QW_STATUS_OK) {
         return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
                           "internal/out_of_memory",
-                          "cannot clone the edited page dictionary");
+                          "cannot clone the deleted-draw page/resources");
     }
-    /* Register in a dependency-safe order; failures here leave the live page
-     * untouched (only unreachable arena objects may remain). */
-    if ((status = (QwStatus)qw_pe_register_object(edit, new_image)) !=
-            QW_STATUS_OK ||
-        (status = (QwStatus)qw_pe_register_object(edit, new_xobjects)) !=
+    if ((status = (QwStatus)qw_pe_register_object(edit, new_xobjects)) !=
             QW_STATUS_OK ||
         (status = (QwStatus)qw_pe_register_object(edit, new_resources)) !=
             QW_STATUS_OK ||
@@ -1509,21 +2583,20 @@ QwStatus qw_pdf_edit_grayscale(QwPdfEdit *edit, uint64_t instance_id,
                           status == QW_STATUS_ERR_OUT_OF_MEMORY
                               ? "internal/out_of_memory"
                               : "pdf/edit_write_failed",
-                          "cannot register the edited objects");
+                          "cannot register the deleted-draw objects");
     }
-
-    /* Commit the mutation: swap only the target page's page dict/resources
-     * and content buffer. Every unselected page/object stays as it was. */
-    page->dict = new_page;
-    page->resources = new_resources;
-    (void)qw_pe_refresh_page_content(edit, page);
-
+    memset(&replacement, 0, sizeof(replacement));
+    replacement.page_index = draw.page_index;
+    replacement.dict = new_page;
+    replacement.resources = new_resources;
+    status = qw_pe_commit_page_replacements(edit, &replacement, 1u, report);
+    if (status != QW_STATUS_OK) {
+        return status;
+    }
     change.instance_id = instance_id;
-    if (strlen(new_name) + 1u <= sizeof(change.new_resource_name)) {
-        strcpy(change.new_resource_name, new_name);
-    }
+    change.new_image_object = 0;
+    change.new_resource_name[0] = '\0';
     change.new_page_object = new_page->object_number;
-    change.new_image_object = new_image->object_number;
     change.new_content_object = new_content_stream->object_number;
     change.new_contents_object =
         original_contents->kind == QW_PDF_STREAM
@@ -1535,13 +2608,635 @@ QwStatus qw_pdf_edit_grayscale(QwPdfEdit *edit, uint64_t instance_id,
     if (out_change != NULL) {
         *out_change = change;
     }
-    edit->draws_valid = 0;
-    status = qw_pe_rebuild(edit, report);
+    return QW_STATUS_OK;
+}
+
+typedef struct QwPeNameRebind {
+    const char *old_name;
+    size_t token_size;
+    char new_name[160];
+} QwPeNameRebind;
+
+/* Build one affected page's cloned resources/XObject dictionaries, cloned
+ * content stream(s) and new page dictionary for replace-all. All new content
+ * streams rewrite only the affected `/Name` tokens to equal-length fresh
+ * names, all bound to the single new shared image. */
+static QwStatus qw_pe_replace_all_build_page(
+    QwPdfEdit *edit, size_t page_index, const size_t *affected,
+    size_t affected_count, QwPdfObj *new_image,
+    QwPePageReplacement *out_replacement, QwReport *report) {
+    QwPdfDocument *document = edit->document;
+    QwPdfPage *page = &document->pages[page_index];
+    QwPdfObj *resources = qw_pdf_resolve(document, page->resources);
+    QwPdfObj *xobjects = resources != NULL && resources->kind == QW_PDF_DICT
+                             ? qw_pdf_dict_get(document, resources, "XObject")
+                             : NULL;
+    QwPdfObj *original_contents = qw_pdf_dict_get(document, page->dict,
+                                                  "Contents");
+    QwPdfObj **streams = NULL;
+    size_t stream_count = 0u;
+    long long container_object = 0;
+    int supported = 0;
+    QwPdfObj *new_xobjects = NULL;
+    QwPdfObj *new_resources = NULL;
+    QwPdfObj *new_page = NULL;
+    QwPdfObj *new_contents = NULL;
+    QwPdfObj **new_streams = NULL;
+    QwBuffer *stream_buffers = NULL;
+    uint8_t *touched = NULL;
+    QwPeNameRebind *rebinds = NULL;
+    size_t rebind_count = 0u;
+    size_t draw_on_page_count = 0u;
+    size_t index;
+    size_t ci;
+    QwStatus status = QW_STATUS_OK;
+    const char *fail_code = NULL;
+    const char *fail_message = NULL;
+
+    memset(out_replacement, 0, sizeof(*out_replacement));
+    xobjects = qw_pdf_resolve(document, xobjects);
+    if (resources == NULL || resources->kind != QW_PDF_DICT ||
+        xobjects == NULL || xobjects->kind != QW_PDF_DICT ||
+        original_contents == NULL) {
+        return qw_pe_fail(report, QW_STATUS_ERR_UNSUPPORTED,
+                          "pdf/edit_content_unsupported",
+                          "an affected page has an unsupported content/"
+                          "resource shape");
+    }
+    status = qw_pe_resolve_contents(document, page->dict, &streams,
+                                    &stream_count, &container_object,
+                                    &supported);
     if (status != QW_STATUS_OK) {
-        /* The mutation is committed; do not report the edit as failed after
-         * changing the document. Draw enumeration will be retried lazily on
-         * the next query (the count/order is unchanged by an edit). */
-        edit->draws_valid = 0;
+        return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                          "internal/out_of_memory",
+                          "cannot inspect an affected page's content streams");
+    }
+    if (!supported || stream_count == 0u) {
+        free(streams);
+        return qw_pe_fail(report, QW_STATUS_ERR_UNSUPPORTED,
+                          "pdf/edit_content_unsupported",
+                          "an affected page /Contents is not a supported "
+                          "stream array");
+    }
+    for (index = 0u; index < affected_count; index++) {
+        if (edit->draws[affected[index]].page_index == page_index) {
+            draw_on_page_count++;
+        }
+    }
+    stream_buffers =
+        (QwBuffer *)calloc(stream_count, sizeof(QwBuffer));
+    touched = (uint8_t *)calloc(stream_count, 1u);
+    rebinds = (QwPeNameRebind *)calloc(draw_on_page_count != 0u
+                                           ? draw_on_page_count
+                                           : 1u,
+                                       sizeof(QwPeNameRebind));
+    new_streams = (QwPdfObj **)calloc(stream_count, sizeof(QwPdfObj *));
+    if (stream_buffers == NULL || touched == NULL || rebinds == NULL ||
+        new_streams == NULL) {
+        fail_code = "internal/out_of_memory";
+        fail_message = "cannot allocate replace-all page scratch state";
+        status = QW_STATUS_ERR_OUT_OF_MEMORY;
+        goto cleanup;
+    }
+    for (ci = 0u; ci < stream_count; ci++) {
+        qw_buffer_init(&stream_buffers[ci]);
+    }
+    new_xobjects = qw_pe_clone_dict(edit, xobjects);
+    new_resources = qw_pe_clone_dict(edit, resources);
+    new_page = qw_pe_clone_dict(edit, page->dict);
+    if (new_xobjects == NULL || new_resources == NULL || new_page == NULL) {
+        status = QW_STATUS_ERR_OUT_OF_MEMORY;
+        fail_code = "internal/out_of_memory";
+        fail_message = "cannot clone the affected page/resources dictionaries";
+        goto cleanup;
+    }
+    /* Rewrite every affected draw on this page. */
+    for (index = 0u; index < affected_count; index++) {
+        const QwPdfEditDraw *draw = &edit->draws[affected[index]];
+        QwPdfContentLexer lexer;
+        const char *token_name;
+        size_t token_size;
+        size_t r;
+        QwPeNameRebind *rebind = NULL;
+        if (draw->page_index != page_index) {
+            continue;
+        }
+        ci = draw->content_index;
+        if (ci >= stream_count || streams[ci] == NULL ||
+            streams[ci]->object_number != draw->content_object) {
+            status = QW_STATUS_ERR_FORMAT;
+            fail_code = "pdf/edit_content_unsupported";
+            fail_message = "an affected draw no longer matches its content "
+                           "stream";
+            goto cleanup;
+        }
+        if (!touched[ci]) {
+            if (!qw_pe_read_stream_decoded(document, streams[ci],
+                                           &stream_buffers[ci])) {
+                status = QW_STATUS_ERR_FORMAT;
+                fail_code = "pdf/edit_decode_failed";
+                fail_message = "cannot decode an affected content stream";
+                goto cleanup;
+            }
+            touched[ci] = 1u;
+        }
+        if (draw->content_offset >= stream_buffers[ci].size ||
+            stream_buffers[ci].data[draw->content_offset] != '/') {
+            status = QW_STATUS_ERR_FORMAT;
+            fail_code = "pdf/edit_content_unsupported";
+            fail_message = "an affected draw offset is not a name token";
+            goto cleanup;
+        }
+        memset(&lexer, 0, sizeof(lexer));
+        lexer.data = stream_buffers[ci].data;
+        lexer.size = stream_buffers[ci].size;
+        lexer.position = draw->content_offset;
+        lexer.arena = edit->arena;
+        token_name = qw_pdf_read_name(&lexer);
+        token_size = lexer.position - draw->content_offset;
+        if (token_name == NULL || draw->resource_name == NULL ||
+            strcmp(token_name, draw->resource_name) != 0 || token_size == 0u ||
+            !qw_pe_validate_do_region(stream_buffers[ci].data,
+                                      stream_buffers[ci].size,
+                                      draw->content_offset, token_size,
+                                      draw->operator_offset)) {
+            status = QW_STATUS_ERR_FORMAT;
+            fail_code = "pdf/edit_content_unsupported";
+            fail_message = "an affected /Name Do instruction cannot be "
+                           "rewritten safely";
+            goto cleanup;
+        }
+        for (r = 0u; r < rebind_count; r++) {
+            if (rebinds[r].token_size == token_size &&
+                strcmp(rebinds[r].old_name, draw->resource_name) == 0) {
+                rebind = &rebinds[r];
+                break;
+            }
+        }
+        if (rebind == NULL) {
+            char fresh[160];
+            if (!qw_pe_choose_resource_name(&new_xobjects->value.dict,
+                                            token_size > 1u ? token_size - 1u
+                                                            : 0u,
+                                            fresh, sizeof(fresh)) ||
+                strlen(fresh) + 1u != token_size) {
+                status = QW_STATUS_ERR_RESOURCE_LIMIT;
+                fail_code = "pdf/edit_content_unsupported";
+                fail_message = "cannot allocate a same-length fresh resource "
+                               "name for replace-all";
+                goto cleanup;
+            }
+            if (qw_pe_dict_set(edit, &new_xobjects->value.dict, fresh,
+                               new_image) != QW_STATUS_OK) {
+                status = QW_STATUS_ERR_OUT_OF_MEMORY;
+                fail_code = "internal/out_of_memory";
+                fail_message = "cannot bind the fresh replace-all resource";
+                goto cleanup;
+            }
+            rebind = &rebinds[rebind_count++];
+            rebind->old_name = draw->resource_name;
+            rebind->token_size = token_size;
+            strcpy(rebind->new_name, fresh);
+        }
+        /* Equal-length name rewrite leaves this and every later offset
+         * untouched. */
+        stream_buffers[ci].data[draw->content_offset] = '/';
+        memcpy(stream_buffers[ci].data + draw->content_offset + 1u,
+               rebind->new_name, strlen(rebind->new_name));
+    }
+    if (qw_pe_dict_set(edit, &new_resources->value.dict, "XObject",
+                       new_xobjects) != QW_STATUS_OK ||
+        qw_pe_dict_set(edit, &new_page->value.dict, "Resources",
+                       new_resources) != QW_STATUS_OK) {
+        status = QW_STATUS_ERR_OUT_OF_MEMORY;
+        fail_code = "internal/out_of_memory";
+        fail_message = "cannot install the cloned replace-all resources";
+        goto cleanup;
+    }
+    if (original_contents->kind == QW_PDF_STREAM) {
+        new_streams[0] =
+            qw_pe_new_stream(edit, stream_buffers[0].data,
+                             stream_buffers[0].size);
+        if (new_streams[0] == NULL) {
+            status = QW_STATUS_ERR_OUT_OF_MEMORY;
+            fail_code = "internal/out_of_memory";
+            fail_message = "cannot allocate an affected content stream";
+            goto cleanup;
+        }
+        new_contents = new_streams[0];
+    } else if (original_contents->kind == QW_PDF_ARRAY) {
+        size_t item;
+        new_contents = qw_pdf_new_obj(document->arena, QW_PDF_ARRAY);
+        if (new_contents == NULL) {
+            status = QW_STATUS_ERR_OUT_OF_MEMORY;
+            fail_code = "internal/out_of_memory";
+            fail_message = "cannot allocate the affected content array";
+            goto cleanup;
+        }
+        new_contents->value.array.count = original_contents->value.array.count;
+        new_contents->value.array.items = (QwPdfObj **)qw_arena_alloc(
+            document->arena,
+            new_contents->value.array.count * sizeof(QwPdfObj *),
+            sizeof(void *));
+        if (new_contents->value.array.items == NULL) {
+            status = QW_STATUS_ERR_OUT_OF_MEMORY;
+            fail_code = "internal/out_of_memory";
+            fail_message = "cannot clone the affected content array";
+            goto cleanup;
+        }
+        for (item = 0u; item < new_contents->value.array.count; item++) {
+            new_contents->value.array.items[item] =
+                original_contents->value.array.items[item];
+        }
+        for (ci = 0u; ci < stream_count; ci++) {
+            if (!touched[ci]) {
+                continue;
+            }
+            new_streams[ci] =
+                qw_pe_new_stream(edit, stream_buffers[ci].data,
+                                 stream_buffers[ci].size);
+            if (new_streams[ci] == NULL) {
+                status = QW_STATUS_ERR_OUT_OF_MEMORY;
+                fail_code = "internal/out_of_memory";
+                fail_message = "cannot allocate an affected content stream";
+                goto cleanup;
+            }
+            new_contents->value.array.items[ci] = new_streams[ci];
+        }
+    } else {
+        status = QW_STATUS_ERR_UNSUPPORTED;
+        fail_code = "pdf/edit_content_unsupported";
+        fail_message = "an affected page /Contents is not a stream or array";
+        goto cleanup;
+    }
+    if (qw_pe_dict_set(edit, &new_page->value.dict, "Contents",
+                       new_contents) != QW_STATUS_OK) {
+        status = QW_STATUS_ERR_OUT_OF_MEMORY;
+        fail_code = "internal/out_of_memory";
+        fail_message = "cannot install the cloned replace-all content";
+        goto cleanup;
+    }
+    /* Register all new page-level objects after they are fully built. */
+    for (ci = 0u; ci < stream_count; ci++) {
+        if (new_streams[ci] == NULL) {
+            continue;
+        }
+        status = (QwStatus)qw_pe_register_object(edit, new_streams[ci]);
+        if (status != QW_STATUS_OK) {
+            fail_code = status == QW_STATUS_ERR_OUT_OF_MEMORY
+                            ? "internal/out_of_memory"
+                            : "pdf/edit_write_failed";
+            fail_message = "cannot register an affected content stream";
+            goto cleanup;
+        }
+    }
+    if (original_contents->kind == QW_PDF_ARRAY) {
+        status = (QwStatus)qw_pe_register_object(edit, new_contents);
+        if (status != QW_STATUS_OK) {
+            fail_code = status == QW_STATUS_ERR_OUT_OF_MEMORY
+                            ? "internal/out_of_memory"
+                            : "pdf/edit_write_failed";
+            fail_message = "cannot register the affected content array";
+            goto cleanup;
+        }
+    }
+    if ((status = (QwStatus)qw_pe_register_object(edit, new_xobjects)) !=
+            QW_STATUS_OK ||
+        (status = (QwStatus)qw_pe_register_object(edit, new_resources)) !=
+            QW_STATUS_OK ||
+        (status = (QwStatus)qw_pe_register_object(edit, new_page)) !=
+            QW_STATUS_OK) {
+        fail_code = status == QW_STATUS_ERR_OUT_OF_MEMORY
+                        ? "internal/out_of_memory"
+                        : "pdf/edit_write_failed";
+        fail_message = "cannot register the replace-all page objects";
+        goto cleanup;
+    }
+    out_replacement->page_index = page_index;
+    out_replacement->dict = new_page;
+    out_replacement->resources = new_resources;
+    status = QW_STATUS_OK;
+    fail_code = NULL;
+    fail_message = NULL;
+
+cleanup:
+    if (stream_buffers != NULL) {
+        for (ci = 0u; ci < stream_count; ci++) {
+            qw_buffer_free(&stream_buffers[ci]);
+        }
+    }
+    free(stream_buffers);
+    free(touched);
+    free(rebinds);
+    free(new_streams);
+    free(streams);
+    if (fail_code != NULL) {
+        return qw_pe_fail(report, status, fail_code, fail_message);
+    }
+    return status;
+}
+
+QwStatus qw_pdf_edit_replace_all_rgba8(
+    QwPdfEdit *edit, uint64_t instance_id, const QwPdfEditRgba8 *rgba,
+    QwPdfEditReplaceAllInfo *out_info, QwReport *report) {
+    QwPdfEditDraw target;
+    QwPdfEditDraw *found = NULL;
+    size_t *affected = NULL;
+    size_t affected_count = 0u;
+    size_t index;
+    uint64_t pixel_count = 0u;
+    size_t rgb_size = 0u;
+    uint8_t *rgb = NULL;
+    QwPdfObj *new_image = NULL;
+    QwPePageReplacement *replacements = NULL;
+    size_t replacement_count = 0u;
+    QwStatus status;
+
+    if (edit == NULL) {
+        return qw_pe_fail(report, QW_STATUS_ERR_INVALID_ARGUMENT,
+                          "pdf/edit_invalid_argument", "edit must be non-NULL");
+    }
+    status = qw_pe_rgba_shape(rgba, &pixel_count, &rgb_size, report);
+    if (status != QW_STATUS_OK) {
+        return status;
+    }
+    if (qw_pe_ensure_draws(edit, report) != QW_STATUS_OK) {
+        return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                          "internal/out_of_memory",
+                          "cannot enumerate draws before replace-all");
+    }
+    for (index = 0u; index < edit->draw_count; index++) {
+        if (edit->draws[index].instance_id == instance_id) {
+            found = &edit->draws[index];
+            break;
+        }
+    }
+    if (found == NULL) {
+        char message[160];
+        snprintf(message, sizeof(message),
+                 "draw instance id %llu was not found",
+                 (unsigned long long)instance_id);
+        return qw_pe_fail(report, QW_STATUS_ERR_INVALID_ARGUMENT,
+                          "pdf/edit_not_found", message);
+    }
+    target = *found;
+    if (target.image_object <= 0) {
+        return qw_pe_fail(report, QW_STATUS_ERR_UNSUPPORTED,
+                          "pdf/edit_image_unsupported",
+                          "the target draw has no indirect image object to "
+                          "replace globally");
+    }
+    affected = (size_t *)calloc(edit->draw_count != 0u ? edit->draw_count
+                                                       : 1u,
+                                sizeof(size_t));
+    if (affected == NULL) {
+        return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                          "internal/out_of_memory",
+                          "cannot allocate the affected draw list");
+    }
+    for (index = 0u; index < edit->draw_count; index++) {
+        if (edit->draws[index].image_object == target.image_object) {
+            affected[affected_count++] = index;
+        }
+    }
+    if (affected_count == 0u) {
+        free(affected);
+        return qw_pe_fail(report, QW_STATUS_ERR_INTERNAL,
+                          "pdf/edit_invalid_argument",
+                          "the target image has no affected draws");
+    }
+    /* Validate every affected reference before allocating/registering any
+     * new PDF object or touching any page. */
+    for (index = 0u; index < affected_count; index++) {
+        const QwPdfEditDraw *draw = &edit->draws[affected[index]];
+        if (!draw->editable) {
+            char message[256];
+            snprintf(message, sizeof(message),
+                     "draw %llu image object %lld is not editable: %s",
+                     (unsigned long long)draw->instance_id,
+                     draw->image_object,
+                     draw->unsupported_reason != NULL
+                         ? draw->unsupported_reason
+                         : "unsupported image kind");
+            free(affected);
+            return qw_pe_fail(report, QW_STATUS_ERR_UNSUPPORTED,
+                              "pdf/edit_image_unsupported", message);
+        }
+        if (draw->width != rgba->width || draw->height != rgba->height) {
+            char message[224];
+            snprintf(message, sizeof(message),
+                     "RGBA8 block is %ux%u but affected draw %llu image is "
+                     "%ux%u; all references must keep the original "
+                     "dimensions",
+                     rgba->width, rgba->height,
+                     (unsigned long long)draw->instance_id, draw->width,
+                     draw->height);
+            free(affected);
+            return qw_pe_fail(report, QW_STATUS_ERR_INVALID_ARGUMENT,
+                              QW_PDF_EDIT_SIZE_ERROR, message);
+        }
+    }
+    for (index = 0u; index < affected_count; index++) {
+        status = qw_pe_validate_draw_rewrite_token(
+            edit, &edit->draws[affected[index]], NULL, report);
+        if (status != QW_STATUS_OK) {
+            free(affected);
+            return status;
+        }
+    }
+    status = qw_pe_rgba_to_rgb(edit, rgba, pixel_count, &rgb, &rgb_size,
+                               report);
+    if (status != QW_STATUS_OK) {
+        free(affected);
+        return status;
+    }
+    new_image = qw_pe_new_image_stream(edit, rgba->width, rgba->height, 3,
+                                       rgb, rgb_size);
+    if (new_image == NULL) {
+        free(affected);
+        return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                          "internal/out_of_memory",
+                          "cannot allocate the shared replacement image");
+    }
+    {
+        QwStatus reg = (QwStatus)qw_pe_register_object(edit, new_image);
+        if (reg != QW_STATUS_OK) {
+            free(affected);
+            return qw_pe_fail(report, reg,
+                              reg == QW_STATUS_ERR_OUT_OF_MEMORY
+                                  ? "internal/out_of_memory"
+                                  : "pdf/edit_write_failed",
+                              "cannot register the shared replacement image");
+        }
+    }
+    replacements = (QwPePageReplacement *)calloc(
+        edit->draw_count != 0u ? edit->draw_count : 1u,
+        sizeof(QwPePageReplacement));
+    if (replacements == NULL) {
+        free(affected);
+        return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                          "internal/out_of_memory",
+                          "cannot allocate the affected page plan");
+    }
+    for (index = 0u; index < edit->draw_count; index++) {
+        size_t p;
+        int already = 0;
+        /* Iterate pages in page-index order; each distinct affected page is
+         * built once. */
+        for (p = 0u; p < affected_count; p++) {
+            if (affected[p] != index) {
+                continue;
+            }
+            already = 0;
+            for (p = 0u; p < replacement_count; p++) {
+                if (replacements[p].page_index == edit->draws[index].page_index) {
+                    already = 1;
+                    break;
+                }
+            }
+            if (!already) {
+                QwPePageReplacement replacement;
+                status = qw_pe_replace_all_build_page(
+                    edit, edit->draws[index].page_index, affected,
+                    affected_count, new_image, &replacement, report);
+                if (status != QW_STATUS_OK) {
+                    free(replacements);
+                    free(affected);
+                    return status;
+                }
+                replacements[replacement_count++] = replacement;
+            }
+            break;
+        }
+    }
+    if (replacement_count == 0u) {
+        free(replacements);
+        free(affected);
+        return qw_pe_fail(report, QW_STATUS_ERR_INTERNAL,
+                          "pdf/edit_invalid_argument",
+                          "no affected pages were planned");
+    }
+    status = qw_pe_commit_page_replacements(edit, replacements,
+                                            replacement_count, report);
+    if (status != QW_STATUS_OK) {
+        free(replacements);
+        free(affected);
+        return status;
+    }
+    if (out_info != NULL) {
+        memset(out_info, 0, sizeof(*out_info));
+        out_info->instance_id = instance_id;
+        out_info->old_image_object = target.image_object;
+        out_info->new_image_object = new_image->object_number;
+        out_info->affected_draw_count = affected_count;
+        out_info->affected_page_count = replacement_count;
+        out_info->revision = edit->history.next_revision - 1u;
+    }
+    free(replacements);
+    free(affected);
+    return QW_STATUS_OK;
+}
+
+/* ------------------------------------------------------ history public API --- */
+
+int qw_pdf_edit_can_undo(const QwPdfEdit *edit) {
+    return edit != NULL && edit->history.current > 0u;
+}
+
+int qw_pdf_edit_can_redo(const QwPdfEdit *edit) {
+    return edit != NULL &&
+           edit->history.current + 1u < edit->history.count;
+}
+
+QwStatus qw_pdf_edit_history_info(const QwPdfEdit *edit,
+                                  QwPdfEditHistoryInfo *out_info) {
+    if (edit == NULL || out_info == NULL) {
+        return QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    memset(out_info, 0, sizeof(*out_info));
+    out_info->history_limit = edit->history.limit;
+    out_info->undo_depth = edit->history.current;
+    out_info->redo_depth =
+        edit->history.count - 1u - edit->history.current;
+    out_info->state_count = edit->history.count;
+    out_info->revision = edit->history.states[edit->history.current].revision;
+    out_info->next_revision = edit->history.next_revision;
+    out_info->dropped_state_count = edit->history.dropped_state_count;
+    out_info->cleared_redo_count = edit->history.cleared_redo_count;
+    return QW_STATUS_OK;
+}
+
+QwStatus qw_pdf_edit_undo(QwPdfEdit *edit, QwReport *report) {
+    if (edit == NULL) {
+        return qw_pe_fail(report, QW_STATUS_ERR_INVALID_ARGUMENT,
+                          "pdf/edit_invalid_argument", "edit must be non-NULL");
+    }
+    if (edit->history.current == 0u) {
+        return qw_pe_fail(report, QW_STATUS_ERR_EMPTY,
+                          QW_PDF_EDIT_HISTORY_EMPTY_ERROR,
+                          "there is no earlier revision to undo");
+    }
+    return qw_pe_apply_history_state(edit, edit->history.current - 1u,
+                                     report);
+}
+
+QwStatus qw_pdf_edit_redo(QwPdfEdit *edit, QwReport *report) {
+    if (edit == NULL) {
+        return qw_pe_fail(report, QW_STATUS_ERR_INVALID_ARGUMENT,
+                          "pdf/edit_invalid_argument", "edit must be non-NULL");
+    }
+    if (edit->history.current + 1u >= edit->history.count) {
+        return qw_pe_fail(report, QW_STATUS_ERR_EMPTY,
+                          QW_PDF_EDIT_HISTORY_EMPTY_ERROR,
+                          "there is no later revision to redo");
+    }
+    return qw_pe_apply_history_state(edit, edit->history.current + 1u,
+                                     report);
+}
+
+QwStatus qw_pdf_edit_set_history_limit(QwPdfEdit *edit, size_t max_steps,
+                                       QwReport *report) {
+    QwPeHistory *history;
+    size_t removed = 0u;
+    if (edit == NULL) {
+        return qw_pe_fail(report, QW_STATUS_ERR_INVALID_ARGUMENT,
+                          "pdf/edit_invalid_argument", "edit must be non-NULL");
+    }
+    if (max_steps > QW_PDF_EDIT_HISTORY_MAX_LIMIT) {
+        char message[160];
+        snprintf(message, sizeof(message),
+                 "history limit %zu exceeds the maximum of %u steps",
+                 max_steps, (unsigned)QW_PDF_EDIT_HISTORY_MAX_LIMIT);
+        return qw_pe_fail(report, QW_STATUS_ERR_RESOURCE_LIMIT,
+                          QW_PDF_EDIT_HISTORY_LIMIT_ERROR, message);
+    }
+    history = &edit->history;
+    history->limit = max_steps;
+    /* If undo depth exceeds the new bound, reclaim oldest states while
+     * preserving the current state. */
+    while (history->current > max_steps) {
+        qw_pe_revision_clear(&history->states[0]);
+        if (history->count > 1u) {
+            memmove(&history->states[0], &history->states[1],
+                    (history->count - 1u) * sizeof(QwPeRevision));
+        }
+        history->count--;
+        history->current--;
+        history->dropped_state_count++;
+        removed++;
+    }
+    /* If stored states exceed bound+1, discard newest redo states. */
+    while (history->count > max_steps + 1u) {
+        qw_pe_revision_clear(&history->states[history->count - 1u]);
+        history->count--;
+        history->cleared_redo_count++;
+        removed++;
+    }
+    if (removed != 0u && report != NULL) {
+        (void)qw_report_add_warning(
+            report, QW_PDF_EDIT_HISTORY_TRUNCATED_WARNING,
+            "history limit was lowered; stored revision states were reclaimed",
+            NULL);
     }
     return QW_STATUS_OK;
 }

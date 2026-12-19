@@ -368,6 +368,17 @@ if(BUILD_TESTING)
             QW_PDF_EDIT_TEXT_SIMPLE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/simple-tounicode.pdf"
             QW_PDF_EDIT_TEXT_RFC="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/real/pdf/rfc2616.pdf")
         add_test(NAME quirewise_pdf_edit_text COMMAND quirewise_pdf_edit_text_test)
+
+        add_executable(quirewise_pdf_edit_d3_test tests/pdf_edit_d3_test.c)
+        target_compile_features(quirewise_pdf_edit_d3_test PRIVATE c_std_11)
+        target_link_libraries(quirewise_pdf_edit_d3_test PRIVATE Quirewise::PdfEdit)
+        target_compile_definitions(quirewise_pdf_edit_d3_test PRIVATE
+            QW_PDF_EDIT_TEXT_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit"
+            QW_PDF_EDIT_TEXT_LAYOUT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/layout"
+            QW_PDF_EDIT_TEXT_VERTICAL_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/vertical"
+            QW_PDF_EDIT_TEXT_SIMPLE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/simple-tounicode.pdf"
+            QW_PDF_EDIT_TEXT_RFC="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/real/pdf/rfc2616.pdf")
+        add_test(NAME quirewise_pdf_edit_d3 COMMAND quirewise_pdf_edit_d3_test)
     endif()
 
     add_executable(quirewise_pdf_test tests/pdf_test.c)
@@ -778,15 +789,23 @@ if(QUIREWISE_BUILD_SHARED)
         endif()
         if(QUIREWISE_PDF_BUILD_EDIT)
             string(APPEND _qw_pdf_export_extra
+                "    qw_pdf_edit_can_redo\n"
+                "    qw_pdf_edit_can_undo\n"
                 "    qw_pdf_edit_close\n"
+                "    qw_pdf_edit_delete_draw\n"
                 "    qw_pdf_edit_draw_at\n"
                 "    qw_pdf_edit_draw_count\n"
                 "    qw_pdf_edit_find_draw\n"
                 "    qw_pdf_edit_grayscale\n"
+                "    qw_pdf_edit_history_info\n"
                 "    qw_pdf_edit_open\n"
                 "    qw_pdf_edit_page_count\n"
                 "    qw_pdf_edit_page_draw_count\n"
                 "    qw_pdf_edit_read_pixels\n"
+                "    qw_pdf_edit_redo\n"
+                "    qw_pdf_edit_replace_all_rgba8\n"
+                "    qw_pdf_edit_replace_draw_rgba8\n"
+                "    qw_pdf_edit_set_history_limit\n"
                 "    qw_pdf_edit_text_font_map\n"
                 "    qw_pdf_edit_text_locate\n"
                 "    qw_pdf_edit_text_scope_map\n"
@@ -796,6 +815,7 @@ if(QUIREWISE_BUILD_SHARED)
                 "    qw_pdf_edit_text_snapshot_release\n"
                 "    qw_pdf_edit_text_warning\n"
                 "    qw_pdf_edit_text_warning_count\n"
+                "    qw_pdf_edit_undo\n"
                 "    qw_pdf_edit_write\n")
         endif()
         if(NOT _qw_pdf_export_extra STREQUAL "")
@@ -817,15 +837,23 @@ if(QUIREWISE_BUILD_SHARED)
         endif()
         if(QUIREWISE_PDF_BUILD_EDIT)
             string(APPEND _qw_pdf_export_lines
+                "    qw_pdf_edit_can_redo;\n"
+                "    qw_pdf_edit_can_undo;\n"
                 "    qw_pdf_edit_close;\n"
+                "    qw_pdf_edit_delete_draw;\n"
                 "    qw_pdf_edit_draw_at;\n"
                 "    qw_pdf_edit_draw_count;\n"
                 "    qw_pdf_edit_find_draw;\n"
                 "    qw_pdf_edit_grayscale;\n"
+                "    qw_pdf_edit_history_info;\n"
                 "    qw_pdf_edit_open;\n"
                 "    qw_pdf_edit_page_count;\n"
                 "    qw_pdf_edit_page_draw_count;\n"
                 "    qw_pdf_edit_read_pixels;\n"
+                "    qw_pdf_edit_redo;\n"
+                "    qw_pdf_edit_replace_all_rgba8;\n"
+                "    qw_pdf_edit_replace_draw_rgba8;\n"
+                "    qw_pdf_edit_set_history_limit;\n"
                 "    qw_pdf_edit_text_font_map;\n"
                 "    qw_pdf_edit_text_locate;\n"
                 "    qw_pdf_edit_text_scope_map;\n"
@@ -835,6 +863,7 @@ if(QUIREWISE_BUILD_SHARED)
                 "    qw_pdf_edit_text_snapshot_release;\n"
                 "    qw_pdf_edit_text_warning;\n"
                 "    qw_pdf_edit_text_warning_count;\n"
+                "    qw_pdf_edit_undo;\n"
                 "    qw_pdf_edit_write;\n")
         endif()
         if(NOT _qw_pdf_export_lines STREQUAL "")

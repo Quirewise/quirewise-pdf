@@ -8,7 +8,7 @@
  * default OFF). The default PDF library, its public headers, exported symbols
  * and ABI are unchanged when the option is off.
  *
- * This first slice imports an unencrypted PDF from memory into the parsed
+ * PDF-D1 imports an unencrypted PDF from memory into the parsed
  * object model, enumerates direct page-content image draws with provenance
  * and sharing statistics, applies a copy-on-write grayscale edit to one draw,
  * and writes the whole document back through the package's object-level
@@ -46,7 +46,9 @@
  * Like the rest of the PDF writer the editor is not thread-safe; use one
  * editor per thread. All returned draw records and string/pixel pointers are
  * borrowed from the editor and stay valid until the next mutating call
- * (`qw_pdf_edit_grayscale`) or `qw_pdf_edit_close`.
+ * (`qw_pdf_edit_grayscale`, `qw_pdf_edit_replace_draw_rgba8`,
+ * `qw_pdf_edit_delete_draw`, `qw_pdf_edit_replace_all_rgba8`,
+ * `qw_pdf_edit_undo`, `qw_pdf_edit_redo`) or `qw_pdf_edit_close`.
  *
  * Stable report codes on failure:
  *   pdf/edit_invalid_argument    null argument or bad out pointer
@@ -78,15 +80,22 @@ extern "C" {
 
 typedef struct QwPdfEdit QwPdfEdit;
 
-/* Instance ids pack the 0-based page and the per-page image-draw order. They
- * stay stable across edits because edits never reorder or add/remove draws. */
+/* Instance ids pack the 0-based page and a stable per-page image-draw slot.
+ * Slots are assigned in current draw order when an editor is opened. Within
+ * one editor session a surviving draw keeps its slot/id across grayscale,
+ * replace, replace-all, deletion of another draw, and undo/redo. Deleting a
+ * draw removes only its slot from enumeration; remaining draw_index values
+ * may therefore have gaps, while qw_pdf_edit_draw_at() remains dense over
+ * live draws. Writing and reopening assigns fresh densely-ordered slots from
+ * the remaining draws because the PDF format stores no editor-slot ids. */
 #define QW_PDF_EDIT_DRAW_ID(page_index, draw_index)                          \
     ((((uint64_t)(page_index)) << 32) | (uint64_t)(uint32_t)(draw_index))
 
 typedef struct QwPdfEditDraw {
     uint64_t instance_id;      /* QW_PDF_EDIT_DRAW_ID(page_index, draw_index) */
     size_t page_index;         /* 0-based page order */
-    size_t draw_index;         /* 0-based image-draw order on that page */
+    size_t draw_index;         /* stable 0-based per-page draw slot; after a
+                                * deletion of another draw this can be a gap */
     size_t content_index;      /* index in a /Contents array, 0 for one stream */
     size_t content_offset;     /* byte offset of the /Name token in the decoded
                                 * content stream `content_object` */
@@ -115,7 +124,10 @@ typedef struct QwPdfEditDraw {
     const char *unsupported_reason; /* NULL when editable; stable short reason */
 } QwPdfEditDraw;
 
-/* Describes the copy-on-write objects created by one successful edit. */
+/* Describes the copy-on-write objects created by one successful single-draw
+ * edit (grayscale, replace). For deletion new_image_object is 0 and
+ * new_resource_name is empty; the other new_* objects describe the cloned
+ * page/resource/content objects. */
 typedef struct QwPdfEditChange {
     uint64_t instance_id;
     char new_resource_name[160]; /* resource name bound to the new image in the
@@ -124,7 +136,7 @@ typedef struct QwPdfEditChange {
                                   * byte length so later content bytes and text
                                   * source offsets do not shift */
     long long new_page_object;      /* cloned page dictionary */
-    long long new_image_object;     /* new image XObject */
+    long long new_image_object;     /* new image XObject; 0 for delete */
     long long new_content_object;   /* clone of the content stream containing
                                      * the edited Do */
     long long new_contents_object;  /* new /Contents value: same as
@@ -184,7 +196,8 @@ QW_API QwStatus qw_pdf_edit_read_pixels(const QwPdfEdit *edit,
  * place with copy-on-write objects only for the selected draw/page; the
  * original image/content/resources objects remain for all unselected draws
  * and pages. `out_change` may be NULL. Draw ids and enumeration order do not
- * change. On any failure the editor is unchanged and no output is produced.
+ * change; a successful edit adds one undoable history revision. On any
+ * failure the editor and history are unchanged and no output is produced.
  */
 QW_API QwStatus qw_pdf_edit_grayscale(QwPdfEdit *edit, uint64_t instance_id,
                                       QwPdfEditChange *out_change,
@@ -239,10 +252,11 @@ QW_API QwStatus qw_pdf_edit_write(const QwPdfEdit *edit, QwSink *sink,
  * - A QwPdfEditTextSnapshot is opaque, immutable and self-contained. It owns
  *   the retained layout snapshot, all mapping records and every string they
  *   borrow. It never references the editor, its QwPdfDocument, an arena or a
- *   caller buffer. It remains readable after D1 edits, write-back, or further
+ *   caller buffer. It remains readable after D1/D3 edits, undo/redo,
+ *   write-back, or further
  *   text-snapshot calls; release it with
  *   qw_pdf_edit_text_snapshot_release(). A later text snapshot reflects the
- *   editor's current revision (after a D1 edit).
+ *   editor's current revision (after a D1/D3 edit or undo/redo).
  * - Strings and pointers returned in map/warning records are borrowed from
  *   the text snapshot and are valid until its release. Records are filled by
  *   copy; the caller owns only the output structs.
@@ -459,6 +473,215 @@ QW_API QwStatus qw_pdf_edit_text_locate(
     const QwPdfEditTextSnapshot *snapshot, uint32_t scope_index,
     size_t logical_offset, QwPdfEditTextLocation *out_location,
     QwReport *report);
+
+/* ========================================================================
+ * PDF-D3A: replace/delete draw, shared replace-all, bounded history
+ * ========================================================================
+ *
+ * All write operations below are copy-on-write and validate fully before
+ * committing. A failed call leaves the document pages/objects, draw
+ * enumeration, current revision, undo/redo history and any previously
+ * returned text snapshot unchanged; no partial output is produced. A
+ * successful call creates exactly one new history revision.
+ *
+ * Replace one draw
+ * ----------------
+ * qw_pdf_edit_replace_draw_rgba8() accepts a caller-owned top-down, tight
+ * 8-bit RGBA8 pixel block (`QwPdfEditRgba8`) for one existing draw. Its
+ * width and height must equal the draw's image dimensions; every alpha byte
+ * must be 255. Both are checked before any mutation: a size mismatch reports
+ * pdf/edit_size_mismatch (INVALID_ARGUMENT), a non-opaque pixel reports
+ * pdf/edit_alpha_not_opaque (UNSUPPORTED), and a width*height*4 overflow
+ * reports pdf/edit_rgba_overflow (RESOURCE_LIMIT). No alpha is dropped
+ * silently, no soft mask is synthesized and no JPEG is created: the new
+ * image is an unfiltered 8-bit DeviceRGB XObject (three RGB bytes per pixel).
+ * The target page/resources/XObject dict/content stream are cloned exactly
+ * as for grayscale; ONLY the target draw is rebound (fresh same-length
+ * resource name when possible, so text-source offsets and all non-image
+ * content bytes stay fixed). The original image object and every unselected
+ * draw/page remain intact. `out_change` may be NULL and otherwise has the
+ * same meaning as for grayscale. This operation also works when the target
+ * image was originally DeviceGray (the new image is DeviceRGB).
+ *
+ * Delete one draw
+ * ---------------
+ * qw_pdf_edit_delete_draw() removes one draw's visible painting without
+ * decoding its image, so it is allowed for any enumerated direct draw
+ * (including an unsupported image kind). Only the target `/Name Do`
+ * instruction bytes are replaced with equal-length spaces; all surrounding
+ * text/graphics operators, q/Q pairs, resources and bytes remain identical
+ * and all source/content offsets are preserved. The target page dictionary,
+ * resources/XObject dictionaries and content stream (and array, if any) are
+ * cloned; no XObject entry is removed (an unused entry may remain, which is
+ * valid and keeps old image objects reachable), and unselected draws/pages
+ * keep original objects. `out_change` (optional) reports the cloned
+ * page/content/resources objects with new_image_object == 0 and an empty
+ * new_resource_name; content_offset is the neutralized token's offset.
+ *
+ * In-session id rule after deletion: the target's slot disappears; every
+ * surviving draw keeps its original `instance_id`/`draw_index` (so gaps can
+ * appear). `qw_pdf_edit_draw_count()`/`page_draw_count()` count live draws,
+ * `draw_at()` is dense over live draws in page-major/ascending-slot order,
+ * and `find_draw()` rejects the deleted id until undo restores it. Writing
+ * and reopening recomputes dense slots from the remaining draws (the PDF has
+ * no editor-slot metadata), so reopen ids follow the reopened enumeration.
+ *
+ * Replace ALL references to an image object (shared preservation)
+ * ---------------------------------------------------------------
+ * qw_pdf_edit_replace_all_rgba8() uses a draw instance to locate its image
+ * object and applies the same RGBA8 rules/dimensions to EVERY enumerated
+ * direct draw in the document whose `image_object` equals that object. It
+ * validates all affected draws (editable, same width/height, RGBA size/alpha)
+ * before any mutation; if any check fails, nothing changes. On success one
+ * fresh DeviceRGB image XObject is created and shared by all affected draws
+ * (no per-draw image copies). Each affected page gets one cloned page
+ * dictionary/resources/XObject dictionary and cloned content stream(s); for
+ * each distinct affected resource token (name + token length) a fresh
+ * same-length resource name is added to the cloned XObject dict, bound to the
+ * one new image object, and every affected draw's `/Name Do` token is
+ * rewritten to its fresh name. The old resource entries remain bound to the
+ * old image object, so the old image bytes/object and any non-enumerated
+ * users (for example Form XObjects) are preserved; no other draws/pages or
+ * text bytes/offsets change. All affected pages commit atomically as one
+ * history revision. `out_info` (optional) reports the old/new image objects,
+ * affected draw/page counts and the resulting revision.
+ *
+ * Bounded linear history and revision semantics
+ * ----------------------------------------------
+ * Every successful grayscale/replace/delete/replace-all creates one linear
+ * revision state; failed operations do not enter history. The initial
+ * opened state has revision 0 (next_revision 1). A new successful edit gets
+ * the next monotonically increasing revision id (even after an undo); undo
+ * and redo move the current state to the previous/next stored revision and
+ * report that state's revision id again. A new edit after undo discards the
+ * redo branch (redo_depth becomes 0); undo/redo at an end returns
+ * QW_STATUS_ERR_EMPTY with pdf/edit_history_empty and changes nothing.
+ * History is bounded to at most history_limit undoable steps: at most
+ * history_limit+1 states are kept (default QW_PDF_EDIT_HISTORY_DEFAULT_LIMIT,
+ * hard maximum QW_PDF_EDIT_HISTORY_MAX_LIMIT). When a new edit exceeds the
+ * bound, the oldest state is reclaimed; the caller report receives warning
+ * pdf/edit_history_truncated and history_info.dropped_state_count increases.
+ * qw_pdf_edit_set_history_limit() may lower/raise the bound (0 disables
+ * undo; > maximum reports pdf/edit_history_limit + RESOURCE_LIMIT); lowering
+ * it trims oldest/redo states without failing. Restoring a revision restores
+ * page dict/resources objects, content bytes, draw enumeration and D2 text
+ * semantics for that revision; already-returned independent text snapshots
+ * and caller-owned data remain readable and are never invalidated.
+ *
+ * Persistence gap (explicit): history/redo and revision ids are IN-MEMORY
+ * only. Writing the current PDF and reopening it yields the current image,
+ * text and editing state, editable again, but history starts fresh at
+ * revision 0; cross-process undo/redo or an edit-journal format is NOT
+ * implemented in D3A and is not claimed.
+ */
+
+#define QW_PDF_EDIT_HISTORY_DEFAULT_LIMIT 8u
+#define QW_PDF_EDIT_HISTORY_MAX_LIMIT 64u
+#define QW_PDF_EDIT_HISTORY_TRUNCATED_WARNING "pdf/edit_history_truncated"
+#define QW_PDF_EDIT_HISTORY_EMPTY_ERROR "pdf/edit_history_empty"
+#define QW_PDF_EDIT_HISTORY_LIMIT_ERROR "pdf/edit_history_limit"
+#define QW_PDF_EDIT_RGBA_OVERFLOW_ERROR "pdf/edit_rgba_overflow"
+#define QW_PDF_EDIT_ALPHA_ERROR "pdf/edit_alpha_not_opaque"
+#define QW_PDF_EDIT_SIZE_ERROR "pdf/edit_size_mismatch"
+
+/* Caller-owned opaque RGBA8 pixel block for replace/replace-all. Pixels are
+ * top-down, tight rows, four bytes per pixel (R,G,B,A in memory order), and
+ * `size` must be exactly width*height*4. Every alpha byte must be 255. */
+typedef struct QwPdfEditRgba8 {
+    uint32_t width;
+    uint32_t height;
+    const uint8_t *pixels;
+    size_t size;
+} QwPdfEditRgba8;
+
+typedef struct QwPdfEditReplaceAllInfo {
+    uint64_t instance_id;       /* caller's target draw id */
+    long long old_image_object; /* old image object identified by target */
+    long long new_image_object; /* the one new shared image XObject */
+    size_t affected_draw_count; /* enumerated direct draws rebound */
+    size_t affected_page_count; /* pages cloned/updated atomically */
+    uint64_t revision;          /* revision created by this operation */
+} QwPdfEditReplaceAllInfo;
+
+typedef struct QwPdfEditHistoryInfo {
+    size_t history_limit;      /* max undoable steps (default 8, max 64) */
+    size_t undo_depth;         /* available undo steps (can_undo if > 0) */
+    size_t redo_depth;         /* available redo steps (can_redo if > 0) */
+    size_t state_count;        /* stored checkpoints incl. current */
+    uint64_t revision;         /* current state's revision id */
+    uint64_t next_revision;    /* revision id next successful edit will get */
+    size_t dropped_state_count;/* oldest states reclaimed by the bound/setter */
+    size_t cleared_redo_count; /* redo states discarded by new edits/setter */
+} QwPdfEditHistoryInfo;
+
+/*
+ * Replaces exactly one draw with the caller's opaque RGBA8 block (same
+ * dimensions), creates one DeviceRGB image XObject, COW page/resources/
+ * content, and adds one history revision. `out_change` may be NULL.
+ * Failures: pdf/edit_invalid_argument (NULL handles/dims/buffer),
+ * pdf/edit_rgba_overflow, pdf/edit_size_mismatch, pdf/edit_alpha_not_opaque,
+ * pdf/edit_not_found, pdf/edit_image_unsupported, pdf/edit_content_unsupported,
+ * pdf/edit_decode_failed, internal/out_of_memory; none change the editor.
+ */
+QW_API QwStatus qw_pdf_edit_replace_draw_rgba8(
+    QwPdfEdit *edit, uint64_t instance_id, const QwPdfEditRgba8 *rgba,
+    QwPdfEditChange *out_change, QwReport *report);
+
+/*
+ * Deletes exactly one draw's visible painting via equal-length blanking of
+ * its `/Name Do` instruction and COW page/resources/content; adds one
+ * history revision. Does not decode the image (any enumerated draw may be
+ * deleted). `out_change` may be NULL. Failures: pdf/edit_invalid_argument,
+ * pdf/edit_not_found, pdf/edit_content_unsupported, pdf/edit_decode_failed,
+ * internal/out_of_memory; none change the editor.
+ */
+QW_API QwStatus qw_pdf_edit_delete_draw(QwPdfEdit *edit,
+                                        uint64_t instance_id,
+                                        QwPdfEditChange *out_change,
+                                        QwReport *report);
+
+/*
+ * Replaces every enumerated direct draw referencing the target draw's image
+ * object with ONE new shared opaque RGBA8 image object; atomic over all
+ * affected draws/pages and one history revision. `out_info` may be NULL.
+ * Failure codes are those of replace_draw_rgba8 (applied to all affected
+ * draws) plus pdf/edit_content_unsupported/pdf/edit_decode_failed; no
+ * failure changes any page, enumeration or history.
+ */
+QW_API QwStatus qw_pdf_edit_replace_all_rgba8(
+    QwPdfEdit *edit, uint64_t instance_id, const QwPdfEditRgba8 *rgba,
+    QwPdfEditReplaceAllInfo *out_info, QwReport *report);
+
+/*
+ * Linear undo/redo. On success the previous/next revision state is restored
+ * (pages/resources/content, draw enumeration, D2 text semantics) and
+ * QW_STATUS_OK is returned. With no earlier/later state they return
+ * QW_STATUS_ERR_EMPTY with pdf/edit_history_empty and do not mutate anything.
+ * NULL edit -> INVALID_ARGUMENT/pdf/edit_invalid_argument. Allocation failure
+ * applying a state returns OUT_OF_MEMORY without changing history or pages.
+ */
+QW_API QwStatus qw_pdf_edit_undo(QwPdfEdit *edit, QwReport *report);
+QW_API QwStatus qw_pdf_edit_redo(QwPdfEdit *edit, QwReport *report);
+
+/* Nonzero when undo/redo is available; NULL edit returns 0. */
+QW_API int qw_pdf_edit_can_undo(const QwPdfEdit *edit);
+QW_API int qw_pdf_edit_can_redo(const QwPdfEdit *edit);
+
+/* Fills current bounded-history/revision state; NULL args -> INVALID_ARGUMENT. */
+QW_API QwStatus qw_pdf_edit_history_info(const QwPdfEdit *edit,
+                                         QwPdfEditHistoryInfo *out_info);
+
+/*
+ * Sets the maximum number of undoable steps (0 disables undo; hard maximum
+ * QW_PDF_EDIT_HISTORY_MAX_LIMIT). Lowering the bound may discard oldest
+ * states and/or newest redo states while preserving the current state; a
+ * report receives pdf/edit_history_truncated when state is reclaimed.
+ * Exceeding the maximum returns RESOURCE_LIMIT/pdf/edit_history_limit and
+ * changes nothing. NULL edit -> INVALID_ARGUMENT.
+ */
+QW_API QwStatus qw_pdf_edit_set_history_limit(QwPdfEdit *edit,
+                                              size_t max_steps,
+                                              QwReport *report);
 
 #ifdef __cplusplus
 }
