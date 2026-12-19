@@ -9,6 +9,10 @@ option(QUIREWISE_PDF_BUILD_IR
        "Build the optional QWIR positioned-page PDF dialect (Quirewise::PdfIr)" OFF)
 set(QUIREWISE_IR_SOURCE_DIR "" CACHE PATH
     "quirewise-ir source tree used by the optional PDF dialect")
+# Optional M3 PDF editing model. Off by default: the default library, its
+# public headers, exports and ABI stay exactly as before.
+option(QUIREWISE_PDF_BUILD_EDIT
+       "Build the optional in-memory PDF editing model (Quirewise::PdfEdit)" OFF)
 
 if(QUIREWISE_BUILD_SHARED)
     set(QW_LIBRARY_TYPE SHARED)
@@ -253,6 +257,20 @@ if(QUIREWISE_PDF_BUILD_IR)
         "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
         "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 endif()
+if(QUIREWISE_PDF_BUILD_EDIT)
+    # Like PdfIr, the editing model uses package-private parser/serializer
+    # internals, so it is compiled into the PDF library when enabled. The
+    # opt-in interface target links the PDF library and exposes pdf_edit.h.
+    target_sources(quirewise_pdf PRIVATE src/pdf_edit.c)
+    target_compile_definitions(quirewise_pdf PRIVATE QW_PDF_EDIT_ENABLED=1)
+    add_library(quirewise_pdf_edit INTERFACE)
+    add_library(Quirewise::PdfEdit ALIAS quirewise_pdf_edit)
+    set_target_properties(quirewise_pdf_edit PROPERTIES EXPORT_NAME PdfEdit)
+    target_link_libraries(quirewise_pdf_edit INTERFACE Quirewise::Pdf)
+    target_include_directories(quirewise_pdf_edit INTERFACE
+        "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+        "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+endif()
 if(NOT WIN32 AND NOT MSVC)
     # The rasteriser uses pow/sqrt from libm; static archives do not link it.
     target_link_libraries(quirewise_pdf INTERFACE m)
@@ -274,10 +292,16 @@ if(QUIREWISE_PDF_BUILD_IR)
     install(FILES include/quirewise/pdf/pdf_ir.h
         DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/quirewise/pdf")
 endif()
+if(QUIREWISE_PDF_BUILD_EDIT)
+    install(TARGETS quirewise_pdf_edit EXPORT QuirewisePdfTargets)
+    install(FILES include/quirewise/pdf/pdf_edit.h
+        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/quirewise/pdf")
+endif()
 # Package-private headers (include/quirewise/pdf/internal/) are compiled from
 # the source tree only and are not part of the installed public surface.
 install(DIRECTORY include/ DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
-    PATTERN "internal" EXCLUDE)
+    PATTERN "internal" EXCLUDE
+    PATTERN "pdf_edit.h" EXCLUDE)
 # T05: bundled font programs are OFL-1.1; any distributed package must carry
 # the license and the copyright notices of both assets.
 install(FILES
@@ -320,6 +344,19 @@ if(BUILD_TESTING)
         target_compile_features(quirewise_pdf_ir_test PRIVATE c_std_11)
         target_link_libraries(quirewise_pdf_ir_test PRIVATE Quirewise::PdfIr)
         add_test(NAME quirewise_pdf_ir COMMAND quirewise_pdf_ir_test)
+    endif()
+
+    if(QUIREWISE_PDF_BUILD_EDIT)
+        add_executable(quirewise_pdf_edit_test tests/pdf_edit_test.c)
+        target_compile_features(quirewise_pdf_edit_test PRIVATE c_std_11)
+        target_link_libraries(quirewise_pdf_edit_test PRIVATE Quirewise::PdfEdit)
+        target_compile_definitions(quirewise_pdf_edit_test PRIVATE
+            QW_PDF_EDIT_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit"
+            QW_PDF_EDIT_SIMPLE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/simple-tounicode.pdf"
+            QW_PDF_EDIT_RFC="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/real/pdf/rfc2616.pdf"
+            QW_PDF_EDIT_JPEG="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/image-jpeg.pdf"
+            QW_PDF_EDIT_ENCRYPTED="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/encrypted-rc4.pdf")
+        add_test(NAME quirewise_pdf_edit COMMAND quirewise_pdf_edit_test)
     endif()
 
     add_executable(quirewise_pdf_test tests/pdf_test.c)
@@ -723,25 +760,61 @@ if(QUIREWISE_BUILD_SHARED)
     if(WIN32)
         set(_qw_pdf_exports
             "${CMAKE_CURRENT_SOURCE_DIR}/cmake/quirewise_pdf.def")
+        set(_qw_pdf_export_extra "")
         if(QUIREWISE_PDF_BUILD_IR)
+            string(APPEND _qw_pdf_export_extra
+                "    qwir_pdf_register_dialect\n    qwir_pdf_write_snapshot\n")
+        endif()
+        if(QUIREWISE_PDF_BUILD_EDIT)
+            string(APPEND _qw_pdf_export_extra
+                "    qw_pdf_edit_close\n"
+                "    qw_pdf_edit_draw_at\n"
+                "    qw_pdf_edit_draw_count\n"
+                "    qw_pdf_edit_find_draw\n"
+                "    qw_pdf_edit_grayscale\n"
+                "    qw_pdf_edit_open\n"
+                "    qw_pdf_edit_page_count\n"
+                "    qw_pdf_edit_page_draw_count\n"
+                "    qw_pdf_edit_read_pixels\n"
+                "    qw_pdf_edit_write\n")
+        endif()
+        if(NOT _qw_pdf_export_extra STREQUAL "")
             file(READ "${_qw_pdf_exports}" _qw_pdf_exports_text)
-            string(APPEND _qw_pdf_exports_text
-                "\n    qwir_pdf_register_dialect\n    qwir_pdf_write_snapshot\n")
+            string(APPEND _qw_pdf_exports_text "\n${_qw_pdf_export_extra}")
             set(_qw_pdf_exports
-                "${CMAKE_CURRENT_BINARY_DIR}/quirewise_pdf_ir.def")
+                "${CMAKE_CURRENT_BINARY_DIR}/quirewise_pdf_extra.def")
             file(WRITE "${_qw_pdf_exports}" "${_qw_pdf_exports_text}")
         endif()
         target_link_options(quirewise_pdf PRIVATE "${_qw_pdf_exports}")
     else()
         set(_qw_pdf_exports
             "${CMAKE_CURRENT_SOURCE_DIR}/cmake/quirewise_pdf.map")
+        set(_qw_pdf_export_lines "")
         if(QUIREWISE_PDF_BUILD_IR)
+            string(APPEND _qw_pdf_export_lines
+                "    qwir_pdf_register_dialect;\n"
+                "    qwir_pdf_write_snapshot;\n")
+        endif()
+        if(QUIREWISE_PDF_BUILD_EDIT)
+            string(APPEND _qw_pdf_export_lines
+                "    qw_pdf_edit_close;\n"
+                "    qw_pdf_edit_draw_at;\n"
+                "    qw_pdf_edit_draw_count;\n"
+                "    qw_pdf_edit_find_draw;\n"
+                "    qw_pdf_edit_grayscale;\n"
+                "    qw_pdf_edit_open;\n"
+                "    qw_pdf_edit_page_count;\n"
+                "    qw_pdf_edit_page_draw_count;\n"
+                "    qw_pdf_edit_read_pixels;\n"
+                "    qw_pdf_edit_write;\n")
+        endif()
+        if(NOT _qw_pdf_export_lines STREQUAL "")
             file(READ "${_qw_pdf_exports}" _qw_pdf_exports_text)
             string(REPLACE "  local:"
-                "    qwir_pdf_register_dialect;\n    qwir_pdf_write_snapshot;\n  local:"
+                "${_qw_pdf_export_lines}  local:"
                 _qw_pdf_exports_text "${_qw_pdf_exports_text}")
             set(_qw_pdf_exports
-                "${CMAKE_CURRENT_BINARY_DIR}/quirewise_pdf_ir.map")
+                "${CMAKE_CURRENT_BINARY_DIR}/quirewise_pdf_extra.map")
             file(WRITE "${_qw_pdf_exports}" "${_qw_pdf_exports_text}")
         endif()
         target_link_options(quirewise_pdf PRIVATE

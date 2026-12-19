@@ -190,6 +190,70 @@ reported as `pdf/ir_not_registered` instead of being used to accept an
 unrelated snapshot. Like the rest of the PDF writer, the cache/writer are not
 thread-safe; use one context per thread.
 
+## Optional PDF editing model (`Quirewise::PdfEdit`)
+
+`QUIREWISE_PDF_BUILD_EDIT` (default **OFF**) compiles the optional M3 editing
+model into the PDF library and installs `include/quirewise/pdf/pdf_edit.h` plus
+the `Quirewise::PdfEdit` interface target (linking `Quirewise::Pdf`). With the
+option off, the default library's public headers, exported symbols and ABI are
+unchanged (still 142 exported `qw_pdf_*` symbols in a shared build, and
+`pdf_edit.h` is not installed); turning it on adds ten `qw_pdf_edit_*` exports.
+
+```c
+#include "quirewise/pdf/pdf_edit.h"
+
+QwPdfEdit *edit;
+QwPdfEditDraw draw;
+QwPdfEditChange change;
+QwReport *report = qw_report_create();
+
+if (qw_pdf_edit_open(bytes, size, NULL, report, &edit) == QW_STATUS_OK &&
+    qw_pdf_edit_draw_at(edit, 0, &draw) == QW_STATUS_OK) {
+    /* draw.instance_id is stable (page index + per-page image draw order). */
+    qw_pdf_edit_grayscale(edit, draw.instance_id, &change, report);
+    qw_pdf_edit_write(edit, sink, report);
+}
+qw_pdf_edit_close(edit);
+qw_report_destroy(report);
+```
+
+The editor opens an unencrypted PDF from memory (copied into the editor;
+encrypted or malformed input fails at open), enumerates direct page-content
+`/Name Do` image draws, and records per-draw provenance: page, page dict,
+`/Contents` container and stream object, resource and `/XObject` dictionary
+objects, image XObject object number, decoded resource name, decoded byte
+offsets of the name token and `Do` operator, image dimensions/bits/components/
+colour space, and sharing counts by image object number (draws and distinct
+pages). Form XObject contents are not recursed into, inline images (`BI..EI`)
+are skipped and non-image/missing `Do` operands are ignored. `read_pixels()`
+returns tight 8-bit DeviceRGB or DeviceGray samples for supported images;
+complex images (DCT/JPX/CCITT, masks, `/Decode`, non-8-bit, other colour
+spaces) remain enumerated with `editable == 0` and a concrete
+`unsupported_reason`, and editing/reading them returns
+`pdf/edit_image_unsupported` without changing the editor.
+
+`qw_pdf_edit_grayscale()` edits one draw with the integer formula
+`(77*R + 150*G + 29*B + 128) >> 8` for DeviceRGB and preserves DeviceGray
+samples. Copy-on-write creates a new image XObject, a cloned page dictionary,
+resources/XObject dictionaries and only the content stream(s) containing the
+draw; the target `/Name Do` token is renamed to a fresh resource bound to the
+new image while all other content bytes and resource entries stay as they
+were. Unselected draws on the same page and every unselected page keep their
+original image, content and resource objects, so sharing is preserved rather
+than flattened. Editing an array `/Contents` clones only the affected stream
+and the array. Draw ids and order do not change across edits; a rejected edit
+leaves the editor and its future output unchanged.
+
+`qw_pdf_edit_write()` serializes the whole document deterministically through
+the package's object-level writer (renumbering all reachable objects) into one
+in-memory buffer before writing the sink. Like merge/split, it preserves
+page-level objects, resources, content, annotations and metadata, but does
+**not** copy root `/Outlines`, `/AcroForm` form fields or `/StructTreeRoot`
+tagged structure; when present it reports the warning
+`pdf/compose_structure_dropped`. It is not a full-fidelity editor. Sources
+must be unencrypted; content must be a stream or an array of streams. The
+editor and writer are not thread-safe.
+
 
 ## Composition: merge and split
 
@@ -339,6 +403,10 @@ public `qw_pdf_*` symbols are exported, while internal prefixes such as
 - `quirewise_pdf_real` — real corpus PDFs (RFC 2616, W3C dummy, simple ToUnicode).
 - `quirewise_pdf_compose` — merge/split page counts, content preservation,
   determinism, out-of-range and encrypted rejection.
+- `quirewise_pdf_edit` — shared-image and shared-content/resource two-page
+  fixtures, DeviceRGB grayscale and DeviceGray preservation, copied content
+  arrays, Form/inline/unsupported image boundaries, explicit structure
+  warnings, independent W3C/RFC opening, and no-pollution on rejected edits.
 - `quirewise_pdf_ccitt` — Group 4 fixture decoding, PNG payload equality and
   the CCITT image round trip.
 - `quirewise_pdf_jbig2` — JBIG2 image embedded in a PDF decoded back to PNG
