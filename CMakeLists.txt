@@ -3,6 +3,13 @@ project(QuirewisePdf VERSION 0.18.0 LANGUAGES C)
 
 option(QUIREWISE_BUILD_SHARED "Build Quirewise libraries as shared libraries" OFF)
 
+# Optional M2 positioned-page dialect. Off by default: the default library,
+# its public headers, exports and ABI stay exactly as before.
+option(QUIREWISE_PDF_BUILD_IR
+       "Build the optional QWIR positioned-page PDF dialect (Quirewise::PdfIr)" OFF)
+set(QUIREWISE_IR_SOURCE_DIR "" CACHE PATH
+    "quirewise-ir source tree used by the optional PDF dialect")
+
 if(QUIREWISE_BUILD_SHARED)
     set(QW_LIBRARY_TYPE SHARED)
 else()
@@ -80,6 +87,18 @@ if(NOT TARGET Quirewise::Jp2)
         add_subdirectory("${QUIREWISE_JP2_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/quirewise-jp2")
     else()
         find_package(QuirewiseJp2 CONFIG REQUIRED)
+    endif()
+endif()
+
+if(QUIREWISE_PDF_BUILD_IR)
+    if(NOT TARGET Quirewise::Ir)
+        if(QUIREWISE_IR_SOURCE_DIR)
+            add_subdirectory("${QUIREWISE_IR_SOURCE_DIR}"
+                             "${CMAKE_CURRENT_BINARY_DIR}/quirewise-ir"
+                             EXCLUDE_FROM_ALL)
+        else()
+            find_package(QuirewiseIr CONFIG REQUIRED)
+        endif()
     endif()
 endif()
 
@@ -218,6 +237,22 @@ target_link_libraries(quirewise_pdf
     PUBLIC Quirewise::Core Quirewise::Types Quirewise::Deflate Quirewise::Crypto
            Quirewise::Jbig2 Quirewise::Ccitt Quirewise::Jpeg Quirewise::Png
            Quirewise::Jp2)
+if(QUIREWISE_PDF_BUILD_IR)
+    # The writer internals are hidden in a shared PDF build, so the dialect is
+    # compiled into the PDF library itself when enabled. Quirewise::PdfIr is
+    # then the opt-in interface target: it links PDF plus the IR package and
+    # exposes the public pdf_ir.h header.
+    target_sources(quirewise_pdf PRIVATE src/pdf_ir.c)
+    target_link_libraries(quirewise_pdf PUBLIC Quirewise::Ir)
+    add_library(quirewise_pdf_ir INTERFACE)
+    add_library(Quirewise::PdfIr ALIAS quirewise_pdf_ir)
+    set_target_properties(quirewise_pdf_ir PROPERTIES EXPORT_NAME PdfIr)
+    target_link_libraries(quirewise_pdf_ir INTERFACE
+        Quirewise::Pdf Quirewise::Ir)
+    target_include_directories(quirewise_pdf_ir INTERFACE
+        "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+        "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+endif()
 if(NOT WIN32 AND NOT MSVC)
     # The rasteriser uses pow/sqrt from libm; static archives do not link it.
     target_link_libraries(quirewise_pdf INTERFACE m)
@@ -234,6 +269,11 @@ install(TARGETS quirewise_pdf EXPORT QuirewisePdfTargets
     ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
     LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+if(QUIREWISE_PDF_BUILD_IR)
+    install(TARGETS quirewise_pdf_ir EXPORT QuirewisePdfTargets)
+    install(FILES include/quirewise/pdf/pdf_ir.h
+        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/quirewise/pdf")
+endif()
 # Package-private headers (include/quirewise/pdf/internal/) are compiled from
 # the source tree only and are not part of the installed public surface.
 install(DIRECTORY include/ DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
@@ -249,6 +289,11 @@ install(EXPORT QuirewisePdfTargets
     NAMESPACE Quirewise::
     DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/QuirewisePdf")
 
+if(QUIREWISE_PDF_BUILD_IR)
+    set(QW_PDF_IR_FIND_DEPENDENCY "find_dependency(QuirewiseIr CONFIG)")
+else()
+    set(QW_PDF_IR_FIND_DEPENDENCY "")
+endif()
 configure_package_config_file(
     cmake/QuirewisePdfConfig.cmake.in
     "${CMAKE_CURRENT_BINARY_DIR}/QuirewisePdfConfig.cmake"
@@ -269,6 +314,13 @@ if(BUILD_TESTING)
     target_compile_definitions(quirewise_pdf_write_test PRIVATE
         QW_PDF_PASSTHROUGH_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/minimal.pdf")
     add_test(NAME quirewise_pdf_write COMMAND quirewise_pdf_write_test)
+
+    if(QUIREWISE_PDF_BUILD_IR)
+        add_executable(quirewise_pdf_ir_test tests/pdf_ir_test.c)
+        target_compile_features(quirewise_pdf_ir_test PRIVATE c_std_11)
+        target_link_libraries(quirewise_pdf_ir_test PRIVATE Quirewise::PdfIr)
+        add_test(NAME quirewise_pdf_ir COMMAND quirewise_pdf_ir_test)
+    endif()
 
     add_executable(quirewise_pdf_test tests/pdf_test.c)
     target_compile_features(quirewise_pdf_test PRIVATE c_std_11)
@@ -671,10 +723,27 @@ if(QUIREWISE_BUILD_SHARED)
     if(WIN32)
         set(_qw_pdf_exports
             "${CMAKE_CURRENT_SOURCE_DIR}/cmake/quirewise_pdf.def")
+        if(QUIREWISE_PDF_BUILD_IR)
+            file(READ "${_qw_pdf_exports}" _qw_pdf_exports_text)
+            string(APPEND _qw_pdf_exports_text
+                "\n    qwir_pdf_register_dialect\n    qwir_pdf_write_snapshot\n")
+            set(_qw_pdf_exports
+                "${CMAKE_CURRENT_BINARY_DIR}/quirewise_pdf_ir.def")
+            file(WRITE "${_qw_pdf_exports}" "${_qw_pdf_exports_text}")
+        endif()
         target_link_options(quirewise_pdf PRIVATE "${_qw_pdf_exports}")
     else()
         set(_qw_pdf_exports
             "${CMAKE_CURRENT_SOURCE_DIR}/cmake/quirewise_pdf.map")
+        if(QUIREWISE_PDF_BUILD_IR)
+            file(READ "${_qw_pdf_exports}" _qw_pdf_exports_text)
+            string(REPLACE "  local:"
+                "    qwir_pdf_register_dialect;\n    qwir_pdf_write_snapshot;\n  local:"
+                _qw_pdf_exports_text "${_qw_pdf_exports_text}")
+            set(_qw_pdf_exports
+                "${CMAKE_CURRENT_BINARY_DIR}/quirewise_pdf_ir.map")
+            file(WRITE "${_qw_pdf_exports}" "${_qw_pdf_exports_text}")
+        endif()
         target_link_options(quirewise_pdf PRIVATE
             "-Wl,--version-script=${_qw_pdf_exports}")
     endif()

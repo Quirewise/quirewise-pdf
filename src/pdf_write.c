@@ -642,6 +642,145 @@ static int qw_pdfw_needs_cjk(const char *text, size_t size) {
     return 0;
 }
 
+/* Strict UTF-8 decode for the positioned dialect: rejects overlong forms,
+ * surrogates, truncated sequences and out-of-range scalars. */
+static int qw_pdfw_utf8_next(const unsigned char *text, size_t remaining,
+                             uint32_t *out_code, size_t *out_length) {
+    unsigned char c;
+    uint32_t code;
+    size_t length;
+    if (remaining == 0u) {
+        return 0;
+    }
+    c = text[0];
+    if (c < 0x80u) {
+        code = c;
+        length = 1u;
+    } else if (c >= 0xC2u && c <= 0xDFu) {
+        if (remaining < 2u || (text[1] & 0xC0u) != 0x80u) {
+            return 0;
+        }
+        code = ((uint32_t)(c & 0x1Fu) << 6) | ((uint32_t)text[1] & 0x3Fu);
+        length = 2u;
+    } else if (c >= 0xE0u && c <= 0xEFu) {
+        if (remaining < 3u || (text[1] & 0xC0u) != 0x80u ||
+            (text[2] & 0xC0u) != 0x80u) {
+            return 0;
+        }
+        code = ((uint32_t)(c & 0x0Fu) << 12) |
+               (((uint32_t)text[1] & 0x3Fu) << 6) |
+               ((uint32_t)text[2] & 0x3Fu);
+        if (code < 0x800u || (code >= 0xD800u && code <= 0xDFFFu)) {
+            return 0;
+        }
+        length = 3u;
+    } else if (c >= 0xF0u && c <= 0xF4u) {
+        if (remaining < 4u || (text[1] & 0xC0u) != 0x80u ||
+            (text[2] & 0xC0u) != 0x80u || (text[3] & 0xC0u) != 0x80u) {
+            return 0;
+        }
+        code = ((uint32_t)(c & 0x07u) << 18) |
+               (((uint32_t)text[1] & 0x3Fu) << 12) |
+               (((uint32_t)text[2] & 0x3Fu) << 6) |
+               ((uint32_t)text[3] & 0x3Fu);
+        if (code < 0x10000u || code > 0x10FFFFu) {
+            return 0;
+        }
+        length = 4u;
+    } else {
+        return 0;
+    }
+    *out_code = code;
+    *out_length = length;
+    return 1;
+}
+
+/*
+ * Positioned output must not substitute or drop characters. Verify that every
+ * scalar has a real glyph in the embedded face selected for this string
+ * (WinAnsi + NotoSans for Latin text, NotoSansSC for text with any character
+ * outside WinAnsi). Returns 1 when the whole string is representable.
+ */
+QW_PDF_WRITE_LOCAL int qw_pdfw_positioned_text_check(const char *text,
+                                                     size_t size,
+                                                     int *out_use_cjk,
+                                                     uint32_t *out_bad) {
+    const unsigned char *bytes = (const unsigned char *)text;
+    size_t consumed = 0u;
+    int use_cjk;
+    if (out_use_cjk != NULL) {
+        *out_use_cjk = 0;
+    }
+    if (out_bad != NULL) {
+        *out_bad = 0u;
+    }
+    if (text == NULL) {
+        return size == 0u;
+    }
+    use_cjk = qw_pdfw_needs_cjk(text, size);
+    while (consumed < size) {
+        uint32_t code = 0u;
+        size_t length = 0u;
+        if (!qw_pdfw_utf8_next(bytes + consumed, size - consumed, &code,
+                               &length)) {
+            if (out_bad != NULL) {
+                *out_bad = 0u;
+            }
+            return 0;
+        }
+        if (code == 0u) {
+            if (out_bad != NULL) {
+                *out_bad = 0u;
+            }
+            return 0;
+        }
+        if (use_cjk) {
+            if (qw_pdfw_cjk_font == NULL ||
+                qw_pdf_font_gid(qw_pdfw_cjk_font, code) == 0u) {
+                if (out_bad != NULL) {
+                    *out_bad = code;
+                }
+                return 0;
+            }
+        } else {
+            if (qw_pdfw_winansi_code(code) < 0 ||
+                qw_pdfw_embedded_font == NULL ||
+                qw_pdf_font_gid(qw_pdfw_embedded_font, code) == 0u) {
+                if (out_bad != NULL) {
+                    *out_bad = code;
+                }
+                return 0;
+            }
+        }
+        consumed += length;
+    }
+    if (out_use_cjk != NULL) {
+        *out_use_cjk = use_cjk;
+    }
+    return 1;
+}
+
+QW_PDF_WRITE_LOCAL double qw_pdfw_positioned_text_width(const char *text,
+                                                        size_t size,
+                                                        double font_size) {
+    return qw_pdfw_measure(text, size, font_size, 0u, 0);
+}
+
+QW_PDF_WRITE_LOCAL void qw_pdfw_collect_positioned_text(const char *text,
+                                                        QwPdfWGlyphs *latin,
+                                                        QwPdfWGlyphs *cjk) {
+    if (text == NULL || text[0] == '\0') {
+        return;
+    }
+    if (qw_pdfw_text_needs_cjk(text)) {
+        if (cjk != NULL) {
+            qw_pdfw_collect_cjk_text(text, cjk);
+        }
+    } else if (latin != NULL) {
+        qw_pdfw_collect_text(text, latin);
+    }
+}
+
 /* Writes a UTF-16BE hex string for the UniGB-UTF16-H CMap. */
 static void qw_pdfw_utf16(QwBuffer *out, const char *text, size_t size) {
     static const char hex[] = "0123456789ABCDEF";
@@ -875,9 +1014,11 @@ static void qw_pdfw_add_link(QwPdfWriter *writer, double x0, double y0,
     page->link_count++;
 }
 
-static int qw_pdfw_text_at(QwPdfWriter *writer, double x, double y_from_top,
-                           const char *text, size_t size, double font_size,
-                           uint32_t flags, int code, const char *href) {
+static int qw_pdfw_text_at_height(QwPdfWriter *writer, double x,
+                                  double y_from_top, double page_height,
+                                  const char *text, size_t size,
+                                  double font_size, uint32_t flags, int code,
+                                  const char *href) {
     QwPdfWPage *page = qw_pdfw_current(writer);
     QwBuffer encoded;
     double width;
@@ -921,7 +1062,7 @@ static int qw_pdfw_text_at(QwPdfWriter *writer, double x, double y_from_top,
         }
         qw_pdfw_printf(&page->content, "BT /%s %.2f Tf %.2f %.2f Td ",
                         qw_pdfw_font_resources[font], font_size, x,
-                        QW_PDFW_PAGE_HEIGHT - y_from_top);
+                        page_height - y_from_top);
         if (use_cjk && qw_pdfw_cjk_font != NULL) {
             qw_pdfw_gids(&page->content, copy, size);
         } else if (use_cjk) {
@@ -934,12 +1075,12 @@ static int qw_pdfw_text_at(QwPdfWriter *writer, double x, double y_from_top,
     if (flags & QW_STYLE_UNDERLINE) {
         qw_pdfw_printf(&page->content,
                        "q 0 0 0 rg %.2f %.2f %.2f 1 re f Q\n", x,
-                       QW_PDFW_PAGE_HEIGHT - y_from_top - 1.5, width);
+                       page_height - y_from_top - 1.5, width);
     }
     if (flags & QW_STYLE_STRIKETHROUGH) {
         qw_pdfw_printf(&page->content,
                        "q 0 0 0 rg %.2f %.2f %.2f 1 re f Q\n", x,
-                       QW_PDFW_PAGE_HEIGHT - y_from_top -
+                       page_height - y_from_top -
                            font_size * 0.3,
                        width);
     }
@@ -963,6 +1104,37 @@ static int qw_pdfw_text_at(QwPdfWriter *writer, double x, double y_from_top,
     return QW_STATUS_OK;
 }
 
+/* Flow pages are A4 (842pt high), and the Flow layout has always treated
+ * y_from_top against that constant. Keep that exact conversion here so the
+ * default writer output is unchanged even on auto-sized figure pages. */
+static int qw_pdfw_text_at(QwPdfWriter *writer, double x, double y_from_top,
+                           const char *text, size_t size, double font_size,
+                           uint32_t flags, int code, const char *href) {
+    return qw_pdfw_text_at_height(writer, x, y_from_top, QW_PDFW_PAGE_HEIGHT,
+                                  text, size, font_size, flags, code, href);
+}
+
+/*
+ * Draws one positioned line of text in PDF user space (origin bottom-left,
+ * y up). The Flow path passes top-down coordinates through qw_pdfw_text_at;
+ * positioned output works directly with the baseline and only needs the
+ * page's real height for the conversion.
+ */
+QW_PDF_WRITE_LOCAL int qw_pdfw_draw_positioned_text(QwPdfWriter *writer,
+                                                    double x,
+                                                    double baseline_y,
+                                                    const char *text,
+                                                    size_t size,
+                                                    double font_size) {
+    QwPdfWPage *page = qw_pdfw_current(writer);
+    if (page == NULL) {
+        return QW_STATUS_ERR_INTERNAL;
+    }
+    return qw_pdfw_text_at_height(writer, x, page->height - baseline_y,
+                                  page->height, text, size, font_size, 0u, 0,
+                                  NULL);
+}
+
 /* Word-wrapped inline runs. */
 static int qw_pdfw_paragraph(QwPdfWriter *writer, double x, double *y,
                              double right, const QwRun *runs, size_t count,
@@ -974,6 +1146,13 @@ static int qw_pdfw_paragraph(QwPdfWriter *writer, double x, double *y,
     if (qw_pdfw_ensure_page(writer) != QW_STATUS_OK) {
         return QW_STATUS_ERR_OUT_OF_MEMORY;
     }
+    /* A paragraph always starts at the caller's x. The previous paragraph
+     * leaves cursor_x at its own line start (and other blocks leave whatever
+     * they last measured), so relying on the stale value made the first list
+     * body line start at the page margin while continuation lines used the
+     * hanging indent. */
+    writer->cursor_x = x;
+    writer->cursor_y = *y;
     for (i = 0; i < count; i++) {
         const QwRun *run = &runs[i];
         const char *text = run->text != NULL ? run->text : "";
@@ -1360,7 +1539,19 @@ QW_PDF_WRITE_LOCAL int qw_pdfw_block(QwPdfWriter *writer, const QwBlock *block,
         } else {
             snprintf(marker, sizeof(marker), "\xE2\x80\xA2");
         }
-        if (qw_pdfw_text_at(writer, left, *y + 11.0, marker, strlen(marker),
+        /* Keep the marker with the first body line: reserve the line (and
+         * break the page before drawing anything) exactly as the paragraph
+         * does. The marker baseline is the same top-down y the paragraph
+         * uses for the first body line. */
+        writer->cursor_y = *y;
+        if (writer->cursor_y + qw_pdfw_line_height(11.0) >
+            QW_PDFW_PAGE_HEIGHT - QW_PDFW_MARGIN) {
+            if (qw_pdfw_new_page(writer) != QW_STATUS_OK) {
+                return QW_STATUS_ERR_OUT_OF_MEMORY;
+            }
+            *y = writer->cursor_y;
+        }
+        if (qw_pdfw_text_at(writer, left, *y, marker, strlen(marker),
                             11.0, 0, 0, NULL) != QW_STATUS_OK) {
             return QW_STATUS_ERR_OUT_OF_MEMORY;
         }
