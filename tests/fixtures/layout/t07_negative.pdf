@@ -1,0 +1,36 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /FirstChar 65 /LastChar 66 /Widths [500 500] >>
+endobj
+2 0 obj
+<< /Length 201  >>
+stream
+q BT /F1 10 Tf 1 0 0 1 10 100 Tm (A) Tj -2 Tc (AB) Tj ET Q
+q BT /F1 10 Tf 1 0 0 1 10 80 Tm [(A) 200 (B)] TJ 0 Tc [(A) -500 (A)] TJ ET Q
+q BT /F1 10 Tf 1 0 0 1 10 60 Tm 0 -10 Td /F1 -12 Tf (AB) Tj ET Q
+
+endstream
+endobj
+3 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 300 160] /Resources << /Font << /F1 1 0 R >> >> /Contents 2 0 R /Rotate 0 >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000015 00000 n 
+0000000157 00000 n 
+0000000410 00000 n 
+0000000546 00000 n 
+0000000603 00000 n 
+trailer
+<< /Size 6 /Root 5 0 R >>
+startxref
+652
+%%EOF

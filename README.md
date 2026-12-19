@@ -87,11 +87,14 @@ viewer preference, not a permission bit.
 - **Layout**: A4, 72 pt margins, word-wrapped paragraphs, sized headings, list
   markers, tables with rules, fenced code, quotes, rules, page breaks.
 - **Fonts**: base-14 Helvetica/Courier for WinAnsi text; an embedded TrueType
-  subset (F8, Noto Sans, OFL-1.1) for other Latin text; an embedded Type0 /
-  CIDFontType2 subset (F9, Noto Sans SC) with `/W`, `/ToUnicode` and
-  `/Identity-H` for CJK. When the bundled CJK subset is unavailable the writer
-  falls back to the non-embedded `/STSong-Light` CID font (F7) and reports
-  `pdf/cjk_font_substitution`.
+  subset (F8, Noto Sans Regular, OFL-1.1) for other Latin text; an embedded
+  Type0/CIDFontType2 subset (F9, Noto Sans SC Thin common-character subset,
+  OFL-1.1) with `/W`, `/ToUnicode` and `/Identity-H` for CJK. When the bundled
+  CJK subset is unavailable the writer falls back to the non-embedded
+  `/STSong-Light` CID font (F7) and reports `pdf/cjk_font_substitution`.
+  Bundled font provenance, license notices, real cmap coverage and the
+  read-side font source policy are recorded in
+  [`docs/font-assets.md`](docs/font-assets.md).
 - **PDF/A**: `--profile pdf/a-1b`, `pdf/a-2b` and `pdf/a-3b` emit a real
   archive profile: embedded fonts only, sRGB ICC `/OutputIntents`
   `/GTS_PDFA1`, XMP metadata whose `dc:`/`pdf:`/`xmp:` properties mirror the
@@ -183,6 +186,80 @@ qw_pdf_split("in.pdf", 2, 4, &options, sink, report);   /* 1-based, inclusive */
 - Very large documents are parse-fast but serialization-heavy: a 194-page
   RFC PDF produces a ~223 MB IR JSON (the reader itself runs at ~5–8 ms/page).
 
+## Reading order
+
+`include/quirewise/pdf/pdf_reading_order.h` adds a logical reading order for
+papers, multi-column pages and mixed-direction text: structure-tree/MCID order
+when a valid tree maps, geometric multi-column, vertical, RTL, table and
+formula inference otherwise, with explicit uncertainty on conflicts and
+ambiguous gutters. It returns ordered blocks, paragraphs, lines, formula spans
+and copy text (full, body-only and paragraph-broken) while preserving paint
+order and geometry. See [docs/reading-order.md](docs/reading-order.md).
+
+The view snapshot in the SDK consumes the same order through
+`QW_PDF_VIEW_TEXT_SNAPSHOT_FLAG_READING_ORDER`; hit testing, selection, copy
+and search then follow reading order, while the default snapshot keeps the
+visual-line order.
+
+## Read views: Fixed and Flow
+
+`qw_read` for PDF emits the **Fixed** view (fidelity projection: positioned
+text runs, real source images and synthetic glyph images gated by `text_only`
+/ `skip_glyph_images`). When the caller requests the **Flow** view through
+`QwReadOptions.view_hints` containing `QW_VIEW_FLOW` (the CLI `read` and
+single-file `convert` set `FIXED|FLOW`), the provider also emits a Flow view
+built from page analysis, reading order and the legacy text runs: roles
+(headings, paragraphs, tables, formulas, figures), logical order and loss
+records. For compatibility, `view_hints == 0` keeps PDF **Fixed-only**: `0`
+means the provider default, and for PDF that default is Fixed-only rather than
+all views. Callers that need Flow must ask for it explicitly; direct `qw_read`
+/ `qw_convert` consumers that do not set hints observe unchanged Fixed output.
+
+Content the IR cannot express is recorded on the report under
+`formula/{content,structural}`, `text/{content,structural}`,
+`layout/{structural,content}` and `style/structural`, with warnings such as
+`pdf/provider/order_uncertain`, `pdf/provider/text_fallback` and
+`pdf/provider/image_projection_fallback`. Page-analysis caps (scope/Form depth,
+operand or record limits) set `QW_PDF_PAGE_FLAG2_ANALYSIS_INCOMPLETE`; resource
+limits that abort analysis report `pdf/page/limit` with status
+`RESOURCE_LIMIT` rather than an out-of-memory token.
+
+PNG decoding for 8-bit-and-below images is delegated to `quirewise-png`;
+16-bit components, tRNS/alpha compositing over white, CCITT/JBIG2 bilevel
+images and JPEG pass-through remain in the PDF writer.
+
+## Unified layout, page analysis and font policy
+
+The public `pdf_layout.h` contract (layout model 1.0.0 / ABI 1) stores one
+positioned-text snapshot per page: glyphs grouped into clusters, logical and
+paint order, source/code/Unicode mapping, geometry, visibility, semantic
+spans, inline images and structure markers. `pdf_layout_extract.h` is the
+page-to-layout bridge: it runs the horizontal/vertical layout producer and the
+complex-text refinement, returning the base layout plus the stable warning
+`pdf/layout_extract/complex_fallback` when refinement is not applicable.
+`pdf_semantic.h`, `pdf_page_analysis.h` and `pdf_reading_order.h` consume the
+snapshot without changing its geometry; page analysis is opt-in and separate
+from content flags/page info.
+
+`pdf_font_render.h` is now ABI 2. `QwPdfFontRenderOptions` selects user
+directories, system directories and deterministic mode (default:
+`ALLOW_USER_DIRS`, no configured directories, system off).
+`qw_pdf_font_renderer_create_ex()` creates a resolver for a layout snapshot;
+`qw_pdf_font_renderer_diagnostics()` resolves every glyph and returns
+source/selection diagnostics (source, conflict, substitution, mapped built-in/
+user/system/embedded, missing glyph, real whitespace, opaque program). The
+historical `qw_pdf_font_renderer_create()` remains a deterministic wrapper.
+Diagnostics and their strings are malloc-owned and released with
+`qw_pdf_font_renderer_diagnostics_free()`.
+
+## Shared library and exports
+
+`QUIREWISE_BUILD_SHARED=ON` builds `quirewise_pdf` as a shared library. Its
+Windows `.def` and Linux version-script export lists are generated from the
+public headers (`cmake/quirewise_pdf.def`, `cmake/quirewise_pdf.map`): 142
+public `qw_pdf_*` symbols are exported, while internal prefixes such as
+`t13_*` and `qwpl_*` are hidden. The package version is 0.18.0.
+
 ## Tests
 
 - `quirewise_pdf` — classic xref, Flate content, two columns, Type0 + ToUnicode,
@@ -200,6 +277,10 @@ qw_pdf_split("in.pdf", 2, 4, &options, sink, report);   /* 1-based, inclusive */
   the CCITT image round trip.
 - `quirewise_pdf_jbig2` — JBIG2 image embedded in a PDF decoded back to PNG
   pixels.
+- `quirewise_pdf_reading_order` — self-made papers/multi-column/spanning
+  figure/vertical/RTL/tagged structure/conflict/table/formula/multipage
+  fixtures: reading order, paragraph boundaries, copy streams, formula spans,
+  cluster permutation and API contract.
 
 ## Build
 

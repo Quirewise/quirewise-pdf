@@ -818,10 +818,11 @@ if (lexer->data[lexer->position] == '[') {
                              end - start, "inline");
 }
 
-static int qw_pdf_extract_text_impl(QwPdfDocument *document,
-                                   const QwPdfPage *page, QwArena *arena,
-                                   QwPdfPageText *text, unsigned flags,
-                                   QwReport *report) {
+static int qw_pdf_extract_text_impl_ex(QwPdfDocument *document,
+                                       const QwPdfPage *page, QwArena *arena,
+                                       QwPdfPageText *text, unsigned flags,
+                                       QwReport *report, int images_only,
+                                       int form_depth) {
     unsigned extract_flags = flags;
     (void)extract_flags;
     QwPdfExtractor extractor;
@@ -840,6 +841,8 @@ static int qw_pdf_extract_text_impl(QwPdfDocument *document,
     extractor.page = page;
     extractor.resources = page->resources;
     extractor.text_flags = flags;
+    extractor.images_only = images_only;
+    extractor.form_depth = form_depth;
     extractor.state.ctm = qw_pdf_matrix_identity();
     extractor.state.text_matrix = qw_pdf_matrix_identity();
     extractor.state.line_matrix = qw_pdf_matrix_identity();
@@ -969,6 +972,23 @@ static int qw_pdf_extract_text_impl(QwPdfDocument *document,
     text->runs = extractor.runs;
     text->run_count = extractor.run_count;
     return QW_STATUS_OK;
+}
+
+static int qw_pdf_extract_text_impl(QwPdfDocument *document,
+                                    const QwPdfPage *page, QwArena *arena,
+                                    QwPdfPageText *text, unsigned flags,
+                                    QwReport *report) {
+    return qw_pdf_extract_text_impl_ex(document, page, arena, text, flags,
+                                       report, 0, 0);
+}
+
+QW_PDF_TEXT_LOCAL int qw_pdf_extract_images_only(QwPdfDocument *document,
+                                                 const QwPdfPage *page,
+                                                 QwArena *arena,
+                                                 QwPdfPageText *text,
+                                                 int form_depth) {
+    return qw_pdf_extract_text_impl_ex(document, page, arena, text, 0u, NULL,
+                                       1, form_depth);
 }
 
 int qw_pdf_extract_text_ex(QwPdfDocument *document, const QwPdfPage *page,

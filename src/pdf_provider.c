@@ -1,8 +1,8 @@
-#include <math.h>
 #include <string.h>
 
 #include "quirewise/pdf/pdf.h"
 #include "quirewise/pdf/internal/pdf_internal.h"
+#include "pdf_provider_project.h"
 
 /* ------------------------------------------------------------ helpers --- */
 
@@ -227,83 +227,115 @@ static int qw_pdf_read(const QwProvider *provider, QwSource *source,
         return QW_STATUS_OK;
     }
 
-    for (index = first; index <= last; index++) {
-        const QwPdfPage *page = qw_pdf_page(document, index);
-        QwFixedPage *fixed_page;
-        QwPdfPageText text;
-        size_t run_index;
-
-        if (page == NULL) {
-            continue;
-        }
-        memset(&text, 0, sizeof(text));
-        status = qw_pdf_extract_text_ex(
-            document, page, arena, &text,
+    {
+        /* The Fixed view is the fidelity projection (legacy text runs,
+         * real source images and synthetic glyph images gated by text_only /
+         * skip_glyph_images). When the caller requests the Flow view through
+         * QwReadOptions.view_hints (the CLI sets FIXED|FLOW for read and
+         * convert), the logical Flow view is built from the semantic
+         * page analysis, the reading order and the legacy text runs; losses
+         * the IR cannot express are recorded on the report. The default
+         * (view_hints = 0) stays Fixed-only so existing direct qw_read /
+         * qw_convert consumers and the fidelity contracts are unchanged. */
+        QwPdfProviderFlow flow;
+        int want_flow = options != NULL &&
+                        (options->view_hints &
+                         QW_VIEW_MASK(QW_VIEW_FLOW)) != 0u;
+        unsigned extract_flags =
             (options != NULL &&
              (options->text_only || options->skip_glyph_images))
                 ? QW_PDF_TEXT_SKIP_GLYPH_IMAGES
-                : 0u,
-            report);
-        if (status != QW_STATUS_OK) {
-            qw_pdf_close(document);
-            return status;
+                : 0u;
+
+        memset(&flow, 0, sizeof(flow));
+        if (want_flow) {
+            flow.section = qw_builder_add_flow_section(builder);
+            if (flow.section == NULL) {
+                qw_pdf_close(document);
+                return QW_STATUS_ERR_OUT_OF_MEMORY;
+            }
         }
-        fixed_page = qw_builder_add_fixed_page(builder, qw_pdf_ir_width(page),
-                                               qw_pdf_ir_height(page),
-                                               page->rotate);
-        if (fixed_page == NULL) {
-            qw_pdf_close(document);
-            return QW_STATUS_ERR_OUT_OF_MEMORY;
-        }
-        if (qw_fixed_page_reserve_blocks(fixed_page, text.run_count) !=
-            QW_STATUS_OK) {
-            qw_pdf_close(document);
-            return QW_STATUS_ERR_OUT_OF_MEMORY;
-        }
-        for (run_index = 0; run_index < text.run_count; run_index++) {
-            const QwPdfTextRun *run = &text.runs[run_index];
-            QwBBox bbox = run->bbox;
-            qw_pdf_to_ir_bbox(page, &bbox);
-            if (run->is_image) {
-                QwFixedBlock *block =
-                    qw_fixed_page_add_block(fixed_page, QW_FIXED_IMAGE);
-                if (block == NULL) {
-                    qw_pdf_close(document);
-                    return QW_STATUS_ERR_OUT_OF_MEMORY;
-                }
-                block->bbox = bbox;
-                block->image.href = run->image_name;
-                block->image.name = run->image_name;
-                block->image.pixel_width = run->image_width;
-                block->image.pixel_height = run->image_height;
-                block->image.data = run->image_data;
-                block->image.size = run->image_size;
-                block->image.media_type = run->image_media_type;
-                block->has_confidence = 1;
-                block->confidence = 0.6;
+        for (index = first; index <= last; index++) {
+            const QwPdfPage *page = qw_pdf_page(document, index);
+            QwFixedPage *fixed_page;
+            QwPdfPageText text;
+            size_t run_index;
+
+            if (page == NULL) {
                 continue;
             }
-            {
-                QwFixedBlock *block =
-                    qw_fixed_page_add_block(fixed_page, QW_FIXED_TEXT);
-                QwFixedTextRun *text_run;
-                if (block == NULL) {
-                    qw_pdf_close(document);
-                    return QW_STATUS_ERR_OUT_OF_MEMORY;
+            memset(&text, 0, sizeof(text));
+            status = qw_pdf_extract_text_ex(document, page, arena, &text,
+                                            extract_flags, report);
+            if (status != QW_STATUS_OK) {
+                qw_pdf_close(document);
+                return status;
+            }
+            fixed_page = qw_builder_add_fixed_page(
+                builder, qw_pdf_ir_width(page), qw_pdf_ir_height(page),
+                page->rotate);
+            if (fixed_page == NULL) {
+                qw_pdf_close(document);
+                return QW_STATUS_ERR_OUT_OF_MEMORY;
+            }
+            if (qw_fixed_page_reserve_blocks(fixed_page, text.run_count) !=
+                QW_STATUS_OK) {
+                qw_pdf_close(document);
+                return QW_STATUS_ERR_OUT_OF_MEMORY;
+            }
+            for (run_index = 0; run_index < text.run_count; run_index++) {
+                const QwPdfTextRun *run = &text.runs[run_index];
+                QwBBox bbox = run->bbox;
+                qw_pdf_to_ir_bbox(page, &bbox);
+                if (run->is_image) {
+                    QwFixedBlock *block =
+                        qw_fixed_page_add_block(fixed_page, QW_FIXED_IMAGE);
+                    if (block == NULL) {
+                        qw_pdf_close(document);
+                        return QW_STATUS_ERR_OUT_OF_MEMORY;
+                    }
+                    block->bbox = bbox;
+                    block->image.href = run->image_name;
+                    block->image.name = run->image_name;
+                    block->image.pixel_width = run->image_width;
+                    block->image.pixel_height = run->image_height;
+                    block->image.data = run->image_data;
+                    block->image.size = run->image_size;
+                    block->image.media_type = run->image_media_type;
+                    block->has_confidence = 1;
+                    block->confidence = 0.6;
+                    continue;
                 }
-                block->bbox = bbox;
-                block->has_confidence = 1;
-                block->confidence = qw_pdf_text_confidence(run);
-                text_run = qw_fixed_block_add_text_run(block);
-                if (text_run == NULL) {
-                    qw_pdf_close(document);
-                    return QW_STATUS_ERR_OUT_OF_MEMORY;
+                {
+                    QwFixedBlock *block =
+                        qw_fixed_page_add_block(fixed_page, QW_FIXED_TEXT);
+                    QwFixedTextRun *text_run;
+                    if (block == NULL) {
+                        qw_pdf_close(document);
+                        return QW_STATUS_ERR_OUT_OF_MEMORY;
+                    }
+                    block->bbox = bbox;
+                    block->has_confidence = 1;
+                    block->confidence = qw_pdf_text_confidence(run);
+                    text_run = qw_fixed_block_add_text_run(block);
+                    if (text_run == NULL) {
+                        qw_pdf_close(document);
+                        return QW_STATUS_ERR_OUT_OF_MEMORY;
+                    }
+                    text_run->text = run->text;
+                    text_run->bbox = bbox;
+                    text_run->font_name = run->font_name;
+                    text_run->font_size = run->font_size;
+                    text_run->color = run->color;
                 }
-                text_run->text = run->text;
-                text_run->bbox = bbox;
-                text_run->font_name = run->font_name;
-                text_run->font_size = run->font_size;
-                text_run->color = run->color;
+            }
+            if (want_flow) {
+                status = qw_pdf_provider_project_page(
+                    &flow, document, page, &text, index, arena, report);
+                if (status != QW_STATUS_OK) {
+                    qw_pdf_close(document);
+                    return status;
+                }
             }
         }
     }
@@ -328,7 +360,8 @@ static const QwProvider qw_pdf_provider_descriptor = {
     1,
     qw_pdf_extensions,
     1,
-    {QW_VIEW_MASK(QW_VIEW_FIXED), QW_TIER_T1, QW_QUALITY_A,
+    {QW_VIEW_MASK(QW_VIEW_FIXED) | QW_VIEW_MASK(QW_VIEW_FLOW), QW_TIER_T1,
+     QW_QUALITY_A,
      QW_REPAIR_MASK_R1 | QW_REPAIR_MASK_R2 | QW_REPAIR_MASK_R3, qw_pdf_read},
     {qw_pdf_targets, 1,
      QW_VIEW_MASK(QW_VIEW_FLOW) | QW_VIEW_MASK(QW_VIEW_FIXED),
@@ -337,7 +370,7 @@ static const QwProvider qw_pdf_provider_descriptor = {
          QW_FEATURE_IMAGE | QW_FEATURE_METADATA,
      QW_TIER_T1, QW_QUALITY_B, qw_pdf_write},
     {0, 0, 0, 0, 0, 0, 0},
-    {"conformance/pdf", qw_pdf_oracles, 3, "reports/pdf.json"},
+    {"corpus/quirewise-pdf/pdf@1.0", qw_pdf_oracles, 3, "reports/quirewise-pdf/pdf.json"},
     qw_pdf_magic,
     1};
 

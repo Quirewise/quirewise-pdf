@@ -881,6 +881,135 @@ static void qw_pdf_crop_image_run(QwPdfExtractor *extractor,
     qwpng_free(pixels);
 }
 
+/* Form /Matrix (identity when absent). */
+static void qw_pdf_form_matrix_local(QwPdfDocument *document, QwPdfObj *form,
+                                     QwPdfMatrix *out) {
+    QwPdfObj *matrix;
+    int index;
+
+    *out = qw_pdf_matrix_identity();
+    matrix = qw_pdf_resolve(document,
+                            qw_pdf_dict_get(document, form, "Matrix"));
+    if (matrix == NULL || matrix->kind != QW_PDF_ARRAY ||
+        matrix->value.array.count != 6u) {
+        return;
+    }
+    for (index = 0; index < 6; ++index) {
+        double value = qw_pdf_obj_number(
+            document, qw_pdf_array_get(document, matrix, (size_t)index),
+            index == 0 || index == 3 ? 1.0 : 0.0);
+        switch (index) {
+        case 0: out->a = value; break;
+        case 1: out->b = value; break;
+        case 2: out->c = value; break;
+        case 3: out->d = value; break;
+        case 4: out->e = value; break;
+        default: out->f = value; break;
+        }
+    }
+}
+
+/*
+ * Fidelity projection of Form XObject source images.
+ *
+ * Legacy extraction does not walk into Form XObjects (its text runs stay
+ * page-only, which view/consumer tests rely on). Real images inside a Form
+ * are still part of the faithful projection, so when `Do` paints a Form we
+ * run the content interpreter in images-only mode on the decoded Form content
+ * (page-level text, paths, shadings and synthetic glyph images suppressed) and
+ * transform the resulting image runs from Form user space to page user space
+ * through /Matrix x current CTM. Nested forms recurse through the same path.
+ */
+static void qw_pdf_project_form_images(QwPdfExtractor *extractor,
+                                       QwPdfObj *form, const char *name) {
+    QwPdfDocument *document = extractor->document;
+    QwPdfObj *form_resources;
+    QwPdfMatrix form_matrix;
+    QwPdfMatrix total;
+    QwBuffer decoded;
+    QwError error;
+    QwPdfPage glyph_page;
+    QwPdfPageText text;
+    size_t index;
+    int status;
+
+    (void)name;
+    if (extractor->form_depth >= 32) {
+        return;
+    }
+    qw_buffer_init(&decoded);
+    qw_error_clear(&error);
+    if (qw_pdf_stream_decode(document, form, &decoded, &error) !=
+        QW_STATUS_OK) {
+        qw_buffer_free(&decoded);
+        return;
+    }
+    memset(&glyph_page, 0, sizeof(glyph_page));
+    qw_buffer_init(&glyph_page.content);
+    if (decoded.size > 0u &&
+        qw_buffer_append(&glyph_page.content, decoded.data, decoded.size) !=
+            QW_STATUS_OK) {
+        qw_buffer_free(&decoded);
+        qw_buffer_free(&glyph_page.content);
+        return;
+    }
+    qw_buffer_free(&decoded);
+    form_resources = qw_pdf_resolve(document,
+                                    qw_pdf_dict_get(document, form, "Resources"));
+    glyph_page.resources =
+        form_resources != NULL ? form_resources : extractor->resources;
+    glyph_page.media_x0 = extractor->page->media_x0;
+    glyph_page.media_y0 = extractor->page->media_y0;
+    glyph_page.media_x1 = extractor->page->media_x1;
+    glyph_page.media_y1 = extractor->page->media_y1;
+
+    memset(&text, 0, sizeof(text));
+    status = qw_pdf_extract_images_only(document, &glyph_page,
+                                        extractor->arena, &text,
+                                        extractor->form_depth + 1);
+    qw_buffer_free(&glyph_page.content);
+    if (status != QW_STATUS_OK) {
+        return;
+    }
+    qw_pdf_form_matrix_local(document, form, &form_matrix);
+    total = qw_pdf_concat(&form_matrix, &extractor->state.ctm);
+    for (index = 0u; index < text.run_count; ++index) {
+        const QwPdfTextRun *run = &text.runs[index];
+        QwPdfTextRun mapped;
+        QwPdfPoint corners[4];
+        size_t corner;
+        if (!run->is_image || run->image_data == NULL) {
+            continue;
+        }
+        corners[0] = qw_pdf_apply(&total, run->bbox.x0, run->bbox.y0);
+        corners[1] = qw_pdf_apply(&total, run->bbox.x1, run->bbox.y0);
+        corners[2] = qw_pdf_apply(&total, run->bbox.x1, run->bbox.y1);
+        corners[3] = qw_pdf_apply(&total, run->bbox.x0, run->bbox.y1);
+        mapped = *run;
+        mapped.bbox.x0 = mapped.bbox.x1 = corners[0].x;
+        mapped.bbox.y0 = mapped.bbox.y1 = corners[0].y;
+        for (corner = 1u; corner < 4u; ++corner) {
+            if (corners[corner].x < mapped.bbox.x0) {
+                mapped.bbox.x0 = corners[corner].x;
+            }
+            if (corners[corner].x > mapped.bbox.x1) {
+                mapped.bbox.x1 = corners[corner].x;
+            }
+            if (corners[corner].y < mapped.bbox.y0) {
+                mapped.bbox.y0 = corners[corner].y;
+            }
+            if (corners[corner].y > mapped.bbox.y1) {
+                mapped.bbox.y1 = corners[corner].y;
+            }
+        }
+        if (mapped.bbox.x1 <= mapped.bbox.x0 ||
+            mapped.bbox.y1 <= mapped.bbox.y0) {
+            continue;
+        }
+        qw_pdf_push_run(extractor, &mapped);
+    }
+}
+
 QW_PDF_TEXT_LOCAL void qw_pdf_show_image(QwPdfExtractor *extractor, const char *name) {
     QwPdfObj *xobjects = qw_pdf_dict_get(extractor->document,
                                          extractor->resources, "XObject");
@@ -897,8 +1026,14 @@ QW_PDF_TEXT_LOCAL void qw_pdf_show_image(QwPdfExtractor *extractor, const char *
         return;
     }
     subtype = qw_pdf_dict_get(extractor->document, image, "Subtype");
-    if (qw_pdf_obj_name(extractor->document, subtype) == NULL ||
-        strcmp(qw_pdf_obj_name(extractor->document, subtype), "Image") != 0) {
+    if (qw_pdf_obj_name(extractor->document, subtype) == NULL) {
+        return;
+    }
+    if (strcmp(qw_pdf_obj_name(extractor->document, subtype), "Form") == 0) {
+        qw_pdf_project_form_images(extractor, image, name);
+        return;
+    }
+    if (strcmp(qw_pdf_obj_name(extractor->document, subtype), "Image") != 0) {
         return;
     }
     raw = qw_pdf_stream_raw(extractor->document, image, &raw_size);

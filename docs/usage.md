@@ -37,8 +37,10 @@ Read documents expose:
   `pixel_height`);
 - `qw_document_metadata` – the `/Info` strings;
 - `qw_document_provenance` – reader `pdf`, version `1`, confidence `0.80`;
-- no Flow view. The Flow view is produced on demand by the core layout
-  projection when a writer accepts it.
+- the Fixed view by default; a Flow view is emitted when
+  `QwReadOptions.view_hints` contains `QW_VIEW_FLOW` (the CLI sets
+  `FIXED|FLOW`; `0` means the provider default, which is Fixed-only for PDF).
+  See README "Read views: Fixed and Flow".
 
 ## 2. Convert to a Flow target
 
@@ -80,7 +82,8 @@ remediation hint to retry with R1.
 - text boxes use font widths when present, otherwise 0.5 em per glyph, so
   reading order is approximate for exotic fonts (confidence `0.80`);
 - pages are normalised to rotation 0; rotation 90/270 swaps the page size;
-- no PDF writer in this increment.
+- the writer is documented in README; see README "Known limitations" for
+  remaining fidelity limits.
 
 ## 5. Errors
 

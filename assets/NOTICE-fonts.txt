@@ -1,0 +1,38 @@
+Quirewise PDF bundled font notices
+==================================
+
+This package embeds two font programs into the quirewise-pdf library as byte
+arrays. Both are distributed under the SIL Open Font License, Version 1.1.
+The full license text is in assets/OFL.txt (installed as OFL.txt next to this
+file). The copyright lines below are copied verbatim from each font's name
+table (name ID 0).
+
+1) assets/font.ttf
+   Family / style: Noto Sans Regular (variable font: wght 100..900, default
+   400; wdth 62.5..100, default 100), version 2.015, unitsPerEm 1000,
+   4515 glyphs, 3094 mapped code points.
+   Copyright notice in the font:
+     Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic)
+   License in the font (name ID 13): SIL Open Font License, Version 1.1.
+   SHA-256: bfb7bb691513f12e734dc346c03a03f784912432d7e3fa8e56efcf906fe86b3d
+
+2) assets/cjk.ttf
+   Family / style: Noto Sans SC Thin (typographic family "Noto Sans SC",
+   subfamily "Thin"), version 2.004-H2, unitsPerEm 1000, 8386 glyphs, 7710
+   mapped code points (6763 CJK unified ideographs, kana, bopomofo, fullwidth
+   forms and Latin/Greek/Cyrillic). This is a Modified Version of the Noto
+   Sans SC Thin font — a common-character subset produced locally (font head
+   modified timestamp 2026-11-23).
+   Copyright notice in the font:
+     (c) 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'.
+   License in the font (name ID 13): SIL Open Font License, Version 1.1.
+   Reserved Font Name: "Source". The modified asset does not use the reserved
+   name in its primary name ("Noto Sans SC Thin" / "NotoSansSC-Thin").
+   SHA-256: f348f9897fc2e703dfdaefedf28110135bf9f5b64fc9ee60c8b9949bb26d79e1
+
+The Open Font License permits bundling and embedding these fonts with
+software provided that the copyright notices and the license accompany the
+fonts, the fonts are not sold by themselves, and modified versions remain
+under the OFL without using a Reserved Font Name. System and user font files
+read at runtime by the font source layer are not part of this package and
+are never redistributed; only the two assets above are bundled.

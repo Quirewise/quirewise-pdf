@@ -1,0 +1,1204 @@
+{
+  "schema": "quirewise-pdf-layout-sample/1",
+  "model_version": "1.0.0",
+  "abi_version": 1,
+  "description": "T02 single-page controlled hand-computed layout sample. Cases: cluster 0 one-to-many (one code -> 2 glyphs + 2 scalars); cluster 1 many-to-one (2 codes -> 1 ligature glyph/cluster); cluster 2 zero advance (combining mark, degenerate selection quad with nonzero ink); cluster 3 rotation (90 deg via Form matrix and Tm); cluster 4 glyphless blank; cluster 5 drawable glyph without Unicode; cluster 6 semantic-only /ActualText glyphless text.",
+  "case_index": {
+    "one_to_many": {
+      "cluster": 0,
+      "sources": [
+        0
+      ],
+      "glyphs": [
+        0,
+        1
+      ]
+    },
+    "many_to_one": {
+      "cluster": 1,
+      "sources": [
+        1,
+        2
+      ],
+      "glyphs": [
+        2
+      ]
+    },
+    "zero_advance": {
+      "cluster": 2,
+      "sources": [
+        3
+      ],
+      "glyphs": [
+        3
+      ]
+    },
+    "rotation_form_scope": {
+      "cluster": 3,
+      "sources": [
+        4
+      ],
+      "glyphs": [
+        4
+      ]
+    },
+    "glyphless_blank": {
+      "cluster": 4,
+      "sources": [
+        5
+      ],
+      "glyphs": []
+    },
+    "glyph_without_unicode": {
+      "cluster": 5,
+      "sources": [
+        6
+      ],
+      "glyphs": [
+        5
+      ]
+    },
+    "semantic_only_actualtext": {
+      "cluster": 6,
+      "sources": [
+        7
+      ],
+      "glyphs": []
+    }
+  },
+  "page": {
+    "page_index": 0,
+    "page_count": 1,
+    "media_box": [
+      0.0,
+      0.0,
+      200.0,
+      150.0
+    ],
+    "crop_box": [
+      0.0,
+      0.0,
+      200.0,
+      150.0
+    ],
+    "rotation": 0,
+    "user_unit": 1.0
+  },
+  "scopes": [
+    {
+      "kind": "PAGE_CONTENT",
+      "parent": null,
+      "object_number": 0,
+      "generation": 0,
+      "name": null,
+      "form_matrix": [
+        1.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      "content_hex": "4254202f463120313020546620312030203020312032302031303020546d2028012920546a2045540a4254202f463220313220546620312030203020312035302031303020546d202866692920546a2045540a4254202f463320313020546620312030203020312038302031303020546d202800042920546a2045540a2f466d3020446f0a4254202f46312031302054662031203020302031203130302031303020546d2028202920546a2045540a4254202f46332031302054662031203020302031203133302031303020546d202800052920546a2045540a4254202f46312031302054662031203020302031203131302031303020546d2028412920546a2045540a",
+      "content_size": 260
+    },
+    {
+      "kind": "FORM_XOBJECT",
+      "parent": 0,
+      "object_number": 42,
+      "generation": 0,
+      "name": "Fm0",
+      "form_matrix": [
+        1.0,
+        0.0,
+        0.0,
+        1.0,
+        10.0,
+        20.0
+      ],
+      "content_hex": "4254202f463120313220546620302031202d31203020343020333020546d2028522920546a2045540a",
+      "content_size": 41
+    }
+  ],
+  "fonts": [
+    {
+      "kind": "TRUETYPE",
+      "embedding": "EMBEDDED",
+      "source": "EMBEDDED",
+      "units_per_em": 1000,
+      "flags": [],
+      "resource_name": "F1",
+      "base_name": "SampleSans",
+      "family_name": "Sample Sans"
+    },
+    {
+      "kind": "TYPE1",
+      "embedding": "NOT_EMBEDDED",
+      "source": "BUILTIN",
+      "units_per_em": 1000,
+      "flags": [],
+      "resource_name": "F2",
+      "base_name": "SampleLigature",
+      "family_name": "Sample Ligature"
+    },
+    {
+      "kind": "TYPE0_CID",
+      "embedding": "EMBEDDED",
+      "source": "EMBEDDED",
+      "units_per_em": 1000,
+      "flags": [
+        "COMPOSITE"
+      ],
+      "resource_name": "F3",
+      "base_name": "SampleCJK",
+      "family_name": "Sample CJK"
+    }
+  ],
+  "sources": [
+    {
+      "id": 0,
+      "offset": 32,
+      "span": 1,
+      "byte_length": 1,
+      "code_bytes": "01",
+      "code": 1,
+      "scope": 0,
+      "font": 0,
+      "cid": 11,
+      "cluster": 0,
+      "glyph_first": 0,
+      "glyph_count": 2,
+      "unicode": [
+        102,
+        105
+      ],
+      "mapping_source": "TO_UNICODE",
+      "confidence": "EXACT",
+      "flags": []
+    },
+    {
+      "id": 1,
+      "offset": 73,
+      "span": 1,
+      "byte_length": 1,
+      "code_bytes": "66",
+      "code": 102,
+      "scope": 0,
+      "font": 1,
+      "cid": null,
+      "cluster": 1,
+      "glyph_first": 2,
+      "glyph_count": 1,
+      "unicode": [
+        102
+      ],
+      "mapping_source": "ENCODING_BASE",
+      "confidence": "DERIVED",
+      "flags": []
+    },
+    {
+      "id": 2,
+      "offset": 74,
+      "span": 1,
+      "byte_length": 1,
+      "code_bytes": "69",
+      "code": 105,
+      "scope": 0,
+      "font": 1,
+      "cid": null,
+      "cluster": 1,
+      "glyph_first": 2,
+      "glyph_count": 1,
+      "unicode": [
+        105
+      ],
+      "mapping_source": "ENCODING_BASE",
+      "confidence": "DERIVED",
+      "flags": []
+    },
+    {
+      "id": 3,
+      "offset": 115,
+      "span": 2,
+      "byte_length": 2,
+      "code_bytes": "0004",
+      "code": 4,
+      "scope": 0,
+      "font": 2,
+      "cid": 4,
+      "cluster": 2,
+      "glyph_first": 3,
+      "glyph_count": 1,
+      "unicode": [
+        769
+      ],
+      "mapping_source": "TO_UNICODE",
+      "confidence": "EXACT",
+      "flags": []
+    },
+    {
+      "id": 4,
+      "offset": 32,
+      "span": 1,
+      "byte_length": 1,
+      "code_bytes": "52",
+      "code": 82,
+      "scope": 1,
+      "font": 0,
+      "cid": null,
+      "cluster": 3,
+      "glyph_first": 4,
+      "glyph_count": 1,
+      "unicode": [
+        82
+      ],
+      "mapping_source": "ENCODING_BASE",
+      "confidence": "DERIVED",
+      "flags": []
+    },
+    {
+      "id": 5,
+      "offset": 166,
+      "span": 1,
+      "byte_length": 1,
+      "code_bytes": "20",
+      "code": 32,
+      "scope": 0,
+      "font": 0,
+      "cid": null,
+      "cluster": 4,
+      "glyph_first": 0,
+      "glyph_count": 0,
+      "unicode": [
+        32
+      ],
+      "mapping_source": "ENCODING_BASE",
+      "confidence": "DERIVED",
+      "flags": [
+        "GLYPHLESS",
+        "WHITESPACE"
+      ]
+    },
+    {
+      "id": 6,
+      "offset": 208,
+      "span": 2,
+      "byte_length": 2,
+      "code_bytes": "0005",
+      "code": 5,
+      "scope": 0,
+      "font": 2,
+      "cid": 5,
+      "cluster": 5,
+      "glyph_first": 5,
+      "glyph_count": 1,
+      "unicode": [],
+      "mapping_source": "NONE",
+      "confidence": "UNKNOWN",
+      "flags": [
+        "UNMAPPED"
+      ]
+    },
+    {
+      "id": 7,
+      "offset": 251,
+      "span": 1,
+      "byte_length": 1,
+      "code_bytes": "41",
+      "code": 65,
+      "scope": 0,
+      "font": 0,
+      "cid": null,
+      "cluster": 6,
+      "glyph_first": 0,
+      "glyph_count": 0,
+      "unicode": [
+        65
+      ],
+      "mapping_source": "ENCODING_BASE",
+      "confidence": "DERIVED",
+      "flags": [
+        "ACTUAL_TEXT",
+        "GLYPHLESS"
+      ]
+    }
+  ],
+  "glyphs": [
+    {
+      "id": 0,
+      "font": 0,
+      "cid": 11,
+      "gid": 21,
+      "cluster": 0,
+      "logical_index": 0,
+      "paint_index": 0,
+      "source_first": 0,
+      "source_count": 1,
+      "unicode": [
+        102
+      ],
+      "mapping_source": "TO_UNICODE",
+      "confidence": "EXACT",
+      "visibility": "VISIBLE",
+      "writing_mode": "HORIZONTAL",
+      "direction": "LTR",
+      "flags": [],
+      "matrix": [
+        10.0,
+        0.0,
+        0.0,
+        10.0,
+        20.0,
+        100.0
+      ],
+      "origin": [
+        20.0,
+        100.0
+      ],
+      "baseline": [
+        1.0,
+        0.0
+      ],
+      "advance": [
+        5.0,
+        0.0
+      ],
+      "selection_quad": [
+        [
+          20.0,
+          100.0
+        ],
+        [
+          25.0,
+          100.0
+        ],
+        [
+          25.0,
+          110.0
+        ],
+        [
+          20.0,
+          110.0
+        ]
+      ],
+      "ink": "VALID",
+      "ink_bounds": [
+        20.5,
+        100.0,
+        24.5,
+        107.0
+      ],
+      "scope": 0,
+      "offset": 32,
+      "span": 1,
+      "byte_length": 1,
+      "code_bytes": "01",
+      "code": 1
+    },
+    {
+      "id": 1,
+      "font": 0,
+      "cid": 11,
+      "gid": 22,
+      "cluster": 0,
+      "logical_index": 0,
+      "paint_index": 1,
+      "source_first": 0,
+      "source_count": 1,
+      "unicode": [
+        105
+      ],
+      "mapping_source": "TO_UNICODE",
+      "confidence": "EXACT",
+      "visibility": "VISIBLE",
+      "writing_mode": "HORIZONTAL",
+      "direction": "LTR",
+      "flags": [],
+      "matrix": [
+        10.0,
+        0.0,
+        0.0,
+        10.0,
+        25.0,
+        100.0
+      ],
+      "origin": [
+        25.0,
+        100.0
+      ],
+      "baseline": [
+        1.0,
+        0.0
+      ],
+      "advance": [
+        5.0,
+        0.0
+      ],
+      "selection_quad": [
+        [
+          25.0,
+          100.0
+        ],
+        [
+          30.0,
+          100.0
+        ],
+        [
+          30.0,
+          110.0
+        ],
+        [
+          25.0,
+          110.0
+        ]
+      ],
+      "ink": "VALID",
+      "ink_bounds": [
+        25.5,
+        100.0,
+        29.5,
+        107.0
+      ],
+      "scope": 0,
+      "offset": 32,
+      "span": 1,
+      "byte_length": 1,
+      "code_bytes": "01",
+      "code": 1
+    },
+    {
+      "id": 2,
+      "font": 1,
+      "cid": null,
+      "gid": 9,
+      "cluster": 1,
+      "logical_index": 1,
+      "paint_index": 2,
+      "source_first": 1,
+      "source_count": 2,
+      "unicode": [
+        102,
+        105
+      ],
+      "mapping_source": "GLYPH_NAME",
+      "confidence": "DERIVED",
+      "visibility": "VISIBLE",
+      "writing_mode": "HORIZONTAL",
+      "direction": "LTR",
+      "flags": [
+        "LIGATURE"
+      ],
+      "matrix": [
+        12.0,
+        0.0,
+        0.0,
+        12.0,
+        50.0,
+        100.0
+      ],
+      "origin": [
+        50.0,
+        100.0
+      ],
+      "baseline": [
+        1.0,
+        0.0
+      ],
+      "advance": [
+        9.6,
+        0.0
+      ],
+      "selection_quad": [
+        [
+          50.0,
+          100.0
+        ],
+        [
+          59.6,
+          100.0
+        ],
+        [
+          59.6,
+          112.0
+        ],
+        [
+          50.0,
+          112.0
+        ]
+      ],
+      "ink": "VALID",
+      "ink_bounds": [
+        50.6,
+        100.0,
+        59.0,
+        108.4
+      ],
+      "scope": 0,
+      "offset": 73,
+      "span": 1,
+      "byte_length": 1,
+      "code_bytes": "66",
+      "code": 102
+    },
+    {
+      "id": 3,
+      "font": 2,
+      "cid": 4,
+      "gid": 31,
+      "cluster": 2,
+      "logical_index": 2,
+      "paint_index": 3,
+      "source_first": 3,
+      "source_count": 1,
+      "unicode": [
+        769
+      ],
+      "mapping_source": "TO_UNICODE",
+      "confidence": "EXACT",
+      "visibility": "VISIBLE",
+      "writing_mode": "HORIZONTAL",
+      "direction": "LTR",
+      "flags": [
+        "COMBINING",
+        "ZERO_ADVANCE"
+      ],
+      "matrix": [
+        10.0,
+        0.0,
+        0.0,
+        10.0,
+        80.0,
+        100.0
+      ],
+      "origin": [
+        80.0,
+        100.0
+      ],
+      "baseline": [
+        1.0,
+        0.0
+      ],
+      "advance": [
+        0.0,
+        0.0
+      ],
+      "selection_quad": [
+        [
+          80.0,
+          100.0
+        ],
+        [
+          80.0,
+          100.0
+        ],
+        [
+          80.0,
+          110.0
+        ],
+        [
+          80.0,
+          110.0
+        ]
+      ],
+      "ink": "VALID",
+      "ink_bounds": [
+        79.0,
+        104.0,
+        81.0,
+        108.0
+      ],
+      "scope": 0,
+      "offset": 115,
+      "span": 2,
+      "byte_length": 2,
+      "code_bytes": "0004",
+      "code": 4
+    },
+    {
+      "id": 4,
+      "font": 0,
+      "cid": null,
+      "gid": 45,
+      "cluster": 3,
+      "logical_index": 6,
+      "paint_index": 4,
+      "source_first": 4,
+      "source_count": 1,
+      "unicode": [
+        82
+      ],
+      "mapping_source": "ENCODING_BASE",
+      "confidence": "DERIVED",
+      "visibility": "VISIBLE",
+      "writing_mode": "HORIZONTAL",
+      "direction": "LTR",
+      "flags": [],
+      "matrix": [
+        0.0,
+        12.0,
+        -12.0,
+        0.0,
+        50.0,
+        50.0
+      ],
+      "origin": [
+        50.0,
+        50.0
+      ],
+      "baseline": [
+        0.0,
+        1.0
+      ],
+      "advance": [
+        0.0,
+        7.2
+      ],
+      "selection_quad": [
+        [
+          50.0,
+          50.0
+        ],
+        [
+          50.0,
+          57.2
+        ],
+        [
+          38.0,
+          57.2
+        ],
+        [
+          38.0,
+          50.0
+        ]
+      ],
+      "ink": "VALID",
+      "ink_bounds": [
+        41.6,
+        50.6,
+        50.0,
+        56.6
+      ],
+      "scope": 1,
+      "offset": 32,
+      "span": 1,
+      "byte_length": 1,
+      "code_bytes": "52",
+      "code": 82
+    },
+    {
+      "id": 5,
+      "font": 2,
+      "cid": 5,
+      "gid": 33,
+      "cluster": 5,
+      "logical_index": 5,
+      "paint_index": 5,
+      "source_first": 6,
+      "source_count": 1,
+      "unicode": [],
+      "mapping_source": "NONE",
+      "confidence": "UNKNOWN",
+      "visibility": "VISIBLE",
+      "writing_mode": "HORIZONTAL",
+      "direction": "LTR",
+      "flags": [
+        "UNMAPPED"
+      ],
+      "matrix": [
+        10.0,
+        0.0,
+        0.0,
+        10.0,
+        130.0,
+        100.0
+      ],
+      "origin": [
+        130.0,
+        100.0
+      ],
+      "baseline": [
+        1.0,
+        0.0
+      ],
+      "advance": [
+        5.0,
+        0.0
+      ],
+      "selection_quad": [
+        [
+          130.0,
+          100.0
+        ],
+        [
+          135.0,
+          100.0
+        ],
+        [
+          135.0,
+          110.0
+        ],
+        [
+          130.0,
+          110.0
+        ]
+      ],
+      "ink": "VALID",
+      "ink_bounds": [
+        130.5,
+        100.0,
+        134.5,
+        107.0
+      ],
+      "scope": 0,
+      "offset": 208,
+      "span": 2,
+      "byte_length": 2,
+      "code_bytes": "0005",
+      "code": 5
+    }
+  ],
+  "clusters": [
+    {
+      "id": 0,
+      "logical_index": 0,
+      "paint_index": 0,
+      "source_first": 0,
+      "source_count": 1,
+      "glyph_first": 0,
+      "glyph_count": 2,
+      "unicode": [
+        102,
+        105
+      ],
+      "mapping_source": "TO_UNICODE",
+      "confidence": "EXACT",
+      "visibility": "VISIBLE",
+      "writing_mode": "HORIZONTAL",
+      "direction": "LTR",
+      "flags": [],
+      "origin": [
+        20.0,
+        100.0
+      ],
+      "baseline": [
+        1.0,
+        0.0
+      ],
+      "advance": [
+        10.0,
+        0.0
+      ],
+      "selection_quad": [
+        [
+          20.0,
+          100.0
+        ],
+        [
+          30.0,
+          100.0
+        ],
+        [
+          30.0,
+          110.0
+        ],
+        [
+          20.0,
+          110.0
+        ]
+      ],
+      "ink": "VALID",
+      "ink_bounds": [
+        20.5,
+        100.0,
+        29.5,
+        107.0
+      ]
+    },
+    {
+      "id": 1,
+      "logical_index": 1,
+      "paint_index": 1,
+      "source_first": 1,
+      "source_count": 2,
+      "glyph_first": 2,
+      "glyph_count": 1,
+      "unicode": [
+        102,
+        105
+      ],
+      "mapping_source": "GLYPH_NAME",
+      "confidence": "DERIVED",
+      "visibility": "VISIBLE",
+      "writing_mode": "HORIZONTAL",
+      "direction": "LTR",
+      "flags": [
+        "LIGATURE"
+      ],
+      "origin": [
+        50.0,
+        100.0
+      ],
+      "baseline": [
+        1.0,
+        0.0
+      ],
+      "advance": [
+        9.6,
+        0.0
+      ],
+      "selection_quad": [
+        [
+          50.0,
+          100.0
+        ],
+        [
+          59.6,
+          100.0
+        ],
+        [
+          59.6,
+          112.0
+        ],
+        [
+          50.0,
+          112.0
+        ]
+      ],
+      "ink": "VALID",
+      "ink_bounds": [
+        50.6,
+        100.0,
+        59.0,
+        108.4
+      ]
+    },
+    {
+      "id": 2,
+      "logical_index": 2,
+      "paint_index": 2,
+      "source_first": 3,
+      "source_count": 1,
+      "glyph_first": 3,
+      "glyph_count": 1,
+      "unicode": [
+        769
+      ],
+      "mapping_source": "TO_UNICODE",
+      "confidence": "EXACT",
+      "visibility": "VISIBLE",
+      "writing_mode": "HORIZONTAL",
+      "direction": "LTR",
+      "flags": [
+        "COMBINING"
+      ],
+      "origin": [
+        80.0,
+        100.0
+      ],
+      "baseline": [
+        1.0,
+        0.0
+      ],
+      "advance": [
+        0.0,
+        0.0
+      ],
+      "selection_quad": [
+        [
+          80.0,
+          100.0
+        ],
+        [
+          80.0,
+          100.0
+        ],
+        [
+          80.0,
+          110.0
+        ],
+        [
+          80.0,
+          110.0
+        ]
+      ],
+      "ink": "VALID",
+      "ink_bounds": [
+        79.0,
+        104.0,
+        81.0,
+        108.0
+      ]
+    },
+    {
+      "id": 3,
+      "logical_index": 6,
+      "paint_index": 3,
+      "source_first": 4,
+      "source_count": 1,
+      "glyph_first": 4,
+      "glyph_count": 1,
+      "unicode": [
+        82
+      ],
+      "mapping_source": "ENCODING_BASE",
+      "confidence": "DERIVED",
+      "visibility": "VISIBLE",
+      "writing_mode": "HORIZONTAL",
+      "direction": "LTR",
+      "flags": [],
+      "origin": [
+        50.0,
+        50.0
+      ],
+      "baseline": [
+        0.0,
+        1.0
+      ],
+      "advance": [
+        0.0,
+        7.2
+      ],
+      "selection_quad": [
+        [
+          50.0,
+          50.0
+        ],
+        [
+          50.0,
+          57.2
+        ],
+        [
+          38.0,
+          57.2
+        ],
+        [
+          38.0,
+          50.0
+        ]
+      ],
+      "ink": "VALID",
+      "ink_bounds": [
+        41.6,
+        50.6,
+        50.0,
+        56.6
+      ]
+    },
+    {
+      "id": 4,
+      "logical_index": 3,
+      "paint_index": 4,
+      "source_first": 5,
+      "source_count": 1,
+      "glyph_first": 0,
+      "glyph_count": 0,
+      "unicode": [
+        32
+      ],
+      "mapping_source": "ENCODING_BASE",
+      "confidence": "DERIVED",
+      "visibility": "BLANK",
+      "writing_mode": "HORIZONTAL",
+      "direction": "LTR",
+      "flags": [
+        "WHITESPACE",
+        "GLYPHLESS"
+      ],
+      "origin": [
+        100.0,
+        100.0
+      ],
+      "baseline": [
+        1.0,
+        0.0
+      ],
+      "advance": [
+        2.5,
+        0.0
+      ],
+      "selection_quad": [
+        [
+          100.0,
+          100.0
+        ],
+        [
+          102.5,
+          100.0
+        ],
+        [
+          102.5,
+          110.0
+        ],
+        [
+          100.0,
+          110.0
+        ]
+      ],
+      "ink": "EMPTY",
+      "ink_bounds": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 5,
+      "logical_index": 5,
+      "paint_index": 5,
+      "source_first": 6,
+      "source_count": 1,
+      "glyph_first": 5,
+      "glyph_count": 1,
+      "unicode": [],
+      "mapping_source": "NONE",
+      "confidence": "UNKNOWN",
+      "visibility": "VISIBLE",
+      "writing_mode": "HORIZONTAL",
+      "direction": "LTR",
+      "flags": [
+        "UNMAPPED"
+      ],
+      "origin": [
+        130.0,
+        100.0
+      ],
+      "baseline": [
+        1.0,
+        0.0
+      ],
+      "advance": [
+        5.0,
+        0.0
+      ],
+      "selection_quad": [
+        [
+          130.0,
+          100.0
+        ],
+        [
+          135.0,
+          100.0
+        ],
+        [
+          135.0,
+          110.0
+        ],
+        [
+          130.0,
+          110.0
+        ]
+      ],
+      "ink": "VALID",
+      "ink_bounds": [
+        130.5,
+        100.0,
+        134.5,
+        107.0
+      ]
+    },
+    {
+      "id": 6,
+      "logical_index": 4,
+      "paint_index": 6,
+      "source_first": 7,
+      "source_count": 1,
+      "glyph_first": 0,
+      "glyph_count": 0,
+      "unicode": [
+        72,
+        105
+      ],
+      "mapping_source": "ACTUAL_TEXT",
+      "confidence": "EXACT",
+      "visibility": "SEMANTIC_ONLY",
+      "writing_mode": "HORIZONTAL",
+      "direction": "LTR",
+      "flags": [
+        "ACTUAL_TEXT",
+        "GLYPHLESS",
+        "SEMANTIC_ONLY"
+      ],
+      "origin": [
+        110.0,
+        100.0
+      ],
+      "baseline": [
+        1.0,
+        0.0
+      ],
+      "advance": [
+        8.0,
+        0.0
+      ],
+      "selection_quad": [
+        [
+          110.0,
+          100.0
+        ],
+        [
+          118.0,
+          100.0
+        ],
+        [
+          118.0,
+          110.0
+        ],
+        [
+          110.0,
+          110.0
+        ]
+      ],
+      "ink": "EMPTY",
+      "ink_bounds": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "unicode_pool": [
+    102,
+    105,
+    102,
+    105,
+    769,
+    82,
+    32,
+    65,
+    102,
+    105,
+    102,
+    105,
+    769,
+    82,
+    102,
+    105,
+    102,
+    105,
+    769,
+    82,
+    32,
+    72,
+    105
+  ],
+  "logical_order": [
+    0,
+    1,
+    2,
+    4,
+    6,
+    5,
+    3
+  ],
+  "paint_order": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+  ]
+}

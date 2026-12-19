@@ -35,6 +35,8 @@ typedef struct QwPdfWPage {
 } QwPdfWPage;
 
 typedef struct QwPdfWImage {
+    uint8_t *alpha; /* Straight opacity plane, same sample depth as data. */
+    size_t alpha_size;
     uint8_t *data;
     size_t size;
     unsigned width;

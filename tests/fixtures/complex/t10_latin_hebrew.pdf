@@ -1,0 +1,68 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /CIDFontType2 /BaseFont /T10LatHeb /CIDSystemInfo << /Registry (T10) /Ordering (T10) /Supplement 0 >> /DW 1000 /W [1 [500] 2 [500] 3 [500] 4 [333] 5 [600] 6 [600] 7 [600] 8 [600]] /CIDToGIDMap /Identity >>
+endobj
+2 0 obj
+<< /Length 421  >>
+stream
+/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CIDSystemInfo << /Registry (T10) /Ordering (T10) /Supplement 0 >> def
+/CMapName /T10-UTF16 def
+/CMapType 2 def
+1 begincodespacerange
+<00> <FF>
+endcodespacerange
+8 beginbfchar
+<0001> <0061>
+<0002> <0062>
+<0003> <0063>
+<0004> <0020>
+<0005> <05DD>
+<0006> <05D5>
+<0007> <05DC>
+<0008> <05E9>
+endbfchar
+endcmap
+CMapName currentdict /CMap defineresource pop
+end
+end
+
+endstream
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type0 /BaseFont /T10LatHeb /Encoding /Identity-H /DescendantFonts [1 0 R] /ToUnicode 2 0 R >>
+endobj
+4 0 obj
+<< /Length 71  >>
+stream
+BT /F1 12 Tf 1 0 0 1 10 50 Tm <00010002000300040005000600070008> Tj ET
+
+endstream
+endobj
+5 0 obj
+<< /Type /Page /Parent 6 0 R /MediaBox [0 0 300 120] /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>
+endobj
+6 0 obj
+<< /Type /Pages /Kids [5 0 R] /Count 1 >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 6 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000260 00000 n 
+0000000733 00000 n 
+0000000867 00000 n 
+0000000989 00000 n 
+0000001115 00000 n 
+0000001172 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+1221
+%%EOF

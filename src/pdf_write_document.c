@@ -170,6 +170,7 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
     size_t content_objects;
     size_t font_object_count;
     size_t image_objects;
+    size_t next_mask;
     size_t image_start;
     size_t annotation_start;
     size_t annotation_count = 0;
@@ -316,6 +317,9 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
     content_objects = writer.page_count;
     base = 3; /* 1 catalog, 2 pages tree */
     image_objects = writer.image_count;
+    for (i = 0; i < writer.image_count; ++i) {
+        if (writer.images[i].alpha != NULL) ++image_objects;
+    }
     image_start = base + page_objects + content_objects + font_object_count;
     if (pdfa) {
         pdfa_start = image_start + image_objects;
@@ -708,7 +712,10 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
         }
     }
     /* image XObjects */
-    for (i = 0; i < image_objects; i++) {
+    /* Reserve the contiguous image IDs used by page resources. Soft masks
+     * are indirect objects after that range and have no page resource name. */
+    next_mask = image_start + writer.image_count;
+    for (i = 0; i < writer.image_count; i++) {
         const QwPdfWImage *image = &writer.images[i];
         size_t image_number = image_start + i;
         offsets[image_number] = out.size;
@@ -749,6 +756,9 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
                 }
             }
         }
+        if (image->alpha != NULL) {
+            qw_pdfw_printf(&out, " /SMask %lu 0 R", (unsigned long)next_mask);
+        }
         qw_pdfw_printf(&out, " /Length %lu >>\nstream\n",
                        (unsigned long)image->size);
         if (qw_buffer_append(&out, image->data, image->size) != QW_STATUS_OK) {
@@ -756,6 +766,22 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
             goto done;
         }
         qw_pdfw_puts(&out, "\nendstream\nendobj\n");
+        if (image->alpha != NULL) {
+            offsets[next_mask] = out.size;
+            qw_pdfw_printf(&out,
+                           "%lu 0 obj\n<< /Type /XObject /Subtype /Image "
+                           "/Width %u /Height %u /BitsPerComponent %d "
+                           "/ColorSpace /DeviceGray /Length %lu >>\nstream\n",
+                           (unsigned long)next_mask, image->width, image->height,
+                           image->bits, (unsigned long)image->alpha_size);
+            ++next_mask;
+            if (qw_buffer_append(&out, image->alpha, image->alpha_size) !=
+                QW_STATUS_OK) {
+                status = QW_STATUS_ERR_OUT_OF_MEMORY;
+                goto done;
+            }
+            qw_pdfw_puts(&out, "\nendstream\nendobj\n");
+        }
     }
     if (pdfa) {
         QwBuffer xmp;

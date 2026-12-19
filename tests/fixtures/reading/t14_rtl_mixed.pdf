@@ -1,0 +1,83 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Pages /Kids [7 0 R] /Count 1 >>
+endobj
+2 0 obj
+<< /Length 276  >>
+stream
+BT /F1 12 Tf 1 0 0 1 60 640 Tm <000C0004000D000E000F0010> Tj ET
+BT /F1 12 Tf 1 0 0 1 60 690 Tm <0009000A000B00040005000600070008> Tj ET
+BT /F1 12 Tf 1 0 0 1 60 710 Tm <00010002000300040005000600070008> Tj ET
+BT /FH 15 Tf 1 0 0 1 60.000 760.000 Tm (Mixed Direction Text) Tj ET
+
+endstream
+endobj
+3 0 obj
+<< /Type /Font /Subtype /CIDFontType2 /BaseFont /T14Mixed /CIDSystemInfo << /Registry (T14) /Ordering (T14) /Supplement 0 >> /DW 1000 /W [1 [500] 2 [500] 3 [500] 4 [333] 5 [600] 6 [600] 7 [600] 8 [600] 9 [500] 10 [500] 11 [500] 12 [600] 13 [800] 14 [1200] 15 [1000] 16 [0]] /CIDToGIDMap /Identity >>
+endobj
+4 0 obj
+<< /Length 542  >>
+stream
+/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CIDSystemInfo << /Registry (T14) /Ordering (T14) /Supplement 0 >> def
+/CMapName /T14-UTF16 def
+/CMapType 2 def
+1 begincodespacerange
+<0000> <FFFF>
+endcodespacerange
+16 beginbfchar
+<0001> <0061>
+<0002> <0062>
+<0003> <0063>
+<0004> <0020>
+<0005> <05DD>
+<0006> <05D5>
+<0007> <05DC>
+<0008> <05E9>
+<0009> <0031>
+<000A> <0032>
+<000B> <0033>
+<000C> <0628>
+<000D> <0645>
+<000E> <06440627>
+<000F> <0633>
+<0010> <064E>
+endbfchar
+endcmap
+CMapName currentdict /CMap defineresource pop
+end
+end
+
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type0 /BaseFont /T14Mixed /Encoding /Identity-H /DescendantFonts [3 0 R] /ToUnicode 4 0 R >>
+endobj
+6 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+7 0 obj
+<< /Type /Page /Parent 1 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R /FH 6 0 R >> >> /Contents 2 0 R >>
+endobj
+8 0 obj
+<< /Type /Catalog /Pages 1 0 R >>
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000015 00000 n 
+0000000072 00000 n 
+0000000400 00000 n 
+0000000715 00000 n 
+0000001309 00000 n 
+0000001442 00000 n 
+0000001539 00000 n 
+0000001675 00000 n 
+trailer
+<< /Size 9 /Root 8 0 R >>
+startxref
+1724
+%%EOF

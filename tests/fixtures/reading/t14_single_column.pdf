@@ -1,0 +1,58 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+2 0 obj
+<< /Length 2120  >>
+stream
+BT /F1 8 Tf 1 0 0 1 60.000 812.000 Tm (Journal of Reading Order 12) Tj ET
+BT /F1 18 Tf 1 0 0 1 143.448 760.000 Tm (Reading Order in Academic Papers) Tj ET
+BT /F1 11 Tf 1 0 0 1 211.322 732.000 Tm (Ada Lovelace and Alan Turing) Tj ET
+BT /F1 12 Tf 1 0 0 1 60.000 700.000 Tm (Abstract) Tj ET
+BT /F1 11 Tf 1 0 0 1 78.000 684.000 Tm (We study reading order for multi-column documents and the way producers paint) Tj ET
+BT /F1 11 Tf 1 0 0 1 60.000 670.000 Tm (content. Our method preserves geometry, content order and uncertainty for tagged and) Tj ET
+BT /F1 11 Tf 1 0 0 1 60.000 656.000 Tm (untagged pages, and it never invents text for a formula.) Tj ET
+BT /F1 13 Tf 1 0 0 1 60.000 616.000 Tm (1 Introduction) Tj ET
+BT /F1 11 Tf 1 0 0 1 78.000 586.000 Tm (Reading order determines how a reader traverses a page. It is not the same as the) Tj ET
+BT /F1 11 Tf 1 0 0 1 60.000 572.000 Tm (content stream order, which is only the order in which a producer painted the marks on the) Tj ET
+BT /F1 11 Tf 1 0 0 1 60.000 558.000 Tm (page, and a paper may need a different order for its columns and footnotes.) Tj ET
+BT /F1 11 Tf 1 0 0 1 78.000 528.000 Tm (When a formula has no reliable text mapping at all we must never ever fabri-) Tj ET
+BT /F1 11 Tf 1 0 0 1 60.000 514.000 Tm (cate LaTeX from glyph shapes; we keep the geometry intact.) Tj ET
+BT /F1 11 Tf 1 0 0 1 78.000 482.000 Tm (The relation x) Tj ET
+BT /F1 7 Tf 1 0 0 1 144.638 486.000 Tm (2) Tj ET
+BT /F1 11 Tf 1 0 0 1 148.530 482.000 Tm ( + y) Tj ET
+BT /F1 7 Tf 1 0 0 1 166.570 480.000 Tm (i) Tj ET
+BT /F1 11 Tf 1 0 0 1 168.124 482.000 Tm ( = 0 shows scripts.) Tj ET
+BT /F1 13 Tf 1 0 0 1 60.000 448.000 Tm (2 Notes) Tj ET
+BT /F1 11 Tf 1 0 0 1 60.000 422.000 Tm (ï First note about reading order.) Tj ET
+BT /F1 11 Tf 1 0 0 1 60.000 406.000 Tm (ï Second note about spans and gaps.) Tj ET
+BT /F1 13 Tf 1 0 0 1 60.000 372.000 Tm (References) Tj ET
+BT /F1 11 Tf 1 0 0 1 60.000 346.000 Tm ([1] A. Author. Reading Order. 2020.) Tj ET
+BT /F1 8 Tf 1 0 0 1 60.000 90.000 Tm (1 This footnote explains the ordering rules.) Tj ET
+BT /F1 8 Tf 1 0 0 1 270.000 24.000 Tm (Page 1 of 1) Tj ET
+
+endstream
+endobj
+3 0 obj
+<< /Type /Page /Parent 1 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 2 0 R >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Type /Catalog /Pages 1 0 R >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000015 00000 n 
+0000000072 00000 n 
+0000002245 00000 n 
+0000002371 00000 n 
+0000002468 00000 n 
+trailer
+<< /Size 6 /Root 5 0 R >>
+startxref
+2517
+%%EOF

@@ -109,12 +109,37 @@ static int test_unicode_preferred(void)
     return 0;
 }
 
+/* Default font for the optional outline sweep: an explicit argument, then
+ * QUIREWISE_TEST_FONT, then the platform font directory derived from the
+ * SystemRoot/WINDIR environment instead of a hard-coded drive path. The
+ * sweep is skipped when no font is available. */
+static const char *default_font_path(void)
+{
+    const char *override = getenv("QUIREWISE_TEST_FONT");
+    static char path[512];
+    const char *root;
+    if (override != NULL && override[0] != '\0') {
+        return override;
+    }
+    root = getenv("SystemRoot");
+    if (root == NULL || root[0] == '\0') {
+        root = getenv("WINDIR");
+    }
+    if (root == NULL || root[0] == '\0') {
+        return NULL;
+    }
+    if (snprintf(path, sizeof(path), "%s\\Fonts\\arial.ttf", root) <= 0) {
+        return NULL;
+    }
+    return path;
+}
+
 int main(int argc, char **argv)
 {
     FILE *file;
     long size;
     uint8_t *data;
-    const char *path = argc > 1 ? argv[1] : "C:/Windows/Fonts/arial.ttf";
+    const char *path = argc > 1 ? argv[1] : default_font_path();
     size_t gid;
     size_t checked = 0;
 
@@ -122,6 +147,10 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    if (path == NULL) {
+        printf("glyph outline: font not specified, skipped\n");
+        return 0;
+    }
     file = fopen(path, "rb");
     if (file == NULL) {
         printf("glyph outline: font not found, skipped\n");

@@ -24,6 +24,8 @@ typedef struct QwPdfPoint {
     double x, y;
 } QwPdfPoint;
 
+struct QwPdfHorizontalMetrics;
+
 typedef struct QwPdfFont {
     char *resource_name;
     QwPdfObj *dict;
@@ -40,6 +42,10 @@ typedef struct QwPdfFont {
     long long first_char;
     double *widths;
     size_t width_count;
+    /* Effective horizontal metrics shared with the horizontal layout producer
+     * (pdf_horizontal_metrics.h); NULL when the font dictionary could not be
+     * read. */
+    struct QwPdfHorizontalMetrics *metrics;
 } QwPdfFont;
 
 typedef struct QwPdfGState {
@@ -120,6 +126,14 @@ typedef struct QwPdfExtractor {
     /* Glyph images painted while showing a string are part of the same text
      * run and must not break the word-gap tail. */
     int in_text_show;
+    /* Fidelity helper: when set, the interpreter collects only real source
+     * images (Image XObject `Do` and inline images). Text, vector paths,
+     * shadings and synthetic glyph images are suppressed so Form XObjects can
+     * be projected into the fidelity run list without changing legacy text
+     * extraction. Used only by qw_pdf_extract_images_only(). */
+    int images_only;
+    /* Current Form recursion depth for image projection (0 = page content). */
+    int form_depth;
 
     int warned_no_tounicode;
     QwPdfPathState path;
@@ -163,6 +177,11 @@ QW_PDF_TEXT_LOCAL int qw_pdf_read_number(QwPdfContentLexer *lexer, double *out);
 QW_PDF_TEXT_LOCAL int qw_pdf_read_token_text(QwPdfContentLexer *lexer, char *out, size_t capacity);
 QW_PDF_TEXT_LOCAL void qw_pdf_show_image(QwPdfExtractor *extractor, const char *name);
 QW_PDF_TEXT_LOCAL void qw_pdf_show_image_stream(QwPdfExtractor *extractor, QwPdfObj *image, const uint8_t *raw, size_t raw_size, const char *name);
+/* Runs the legacy content interpreter in images-only mode for a Form
+ * XObject's decoded content. Emits only real image runs (no text, paths,
+ * shadings or synthetic glyph images); used to project Form images into the
+ * fidelity QwPdfPageText. */
+QW_PDF_TEXT_LOCAL int qw_pdf_extract_images_only(QwPdfDocument *document, const QwPdfPage *page, QwArena *arena, QwPdfPageText *text, int form_depth);
 QW_PDF_TEXT_LOCAL void qw_pdf_show_shading(QwPdfExtractor *extractor, const char *name);
 QW_PDF_TEXT_LOCAL void qw_pdf_show_string(QwPdfExtractor *extractor, const uint8_t *data, size_t size);
 QW_PDF_TEXT_LOCAL void qw_pdf_skip_space(QwPdfContentLexer *lexer);

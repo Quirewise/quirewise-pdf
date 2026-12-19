@@ -27,3 +27,13 @@ CMakeLists.txt text eol=lf
 *.pdf binary
 *.ttf binary
 *.otf binary
+*.json text eol=lf
+
+# Keep this file and the bundled font notice file in canonical LF form.
+.gitattributes text eol=lf
+assets/NOTICE-fonts.txt text eol=lf
+
+# Corpus fixtures are byte-exact (manifest sha256); never normalise EOL.
+corpus-manifest.json text eol=lf
+tests/fixtures/** -text
+tests/data/** -text

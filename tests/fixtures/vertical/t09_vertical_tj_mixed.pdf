@@ -1,0 +1,115 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /FontDescriptor /FontName /T09Vertical /Flags 4 /FontBBox [0 -120 1000 880] /Ascent 880 /Descent -120 /CapHeight 700 /StemV 80 /ItalicAngle 0 >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /CIDFontType2 /BaseFont /T09Vertical /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /CIDToGIDMap /Identity /DW 1000 /W [1 [1000 1000]] /FontDescriptor 1 0 R >>
+endobj
+3 0 obj
+<< /Length 352  >>
+stream
+/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+/CMapName /Adobe-Identity-UCS def
+/CMapType 2 def
+1 begincodespacerange
+<0000> <FFFF>
+endcodespacerange
+2 beginbfchar
+<0001> <0041>
+<0002> <0042>
+endbfchar
+endcmap
+CMapName currentdict /CMap defineresource pop
+end
+end
+
+endstream
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type0 /BaseFont /T09Vertical /Encoding /Identity-H /DescendantFonts [2 0 R] /ToUnicode 3 0 R >>
+endobj
+5 0 obj
+<< /Type /FontDescriptor /FontName /T09Vertical /Flags 4 /FontBBox [0 -120 1000 880] /Ascent 880 /Descent -120 /CapHeight 700 /StemV 80 /ItalicAngle 0 >>
+endobj
+6 0 obj
+<< /Type /Font /Subtype /CIDFontType2 /BaseFont /T09Vertical /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /CIDToGIDMap /Identity /DW 1000 /W [1 [1000] 2 [1000 500] 4 [400 400] 6 [500]] /W2 [2 3 -950 480 860 4 [ -800 300 900 -1200 500 880 ]] /DW2 [900 -1100] /FontDescriptor 5 0 R >>
+endobj
+7 0 obj
+<< /Length 408  >>
+stream
+/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+/CMapName /Adobe-Identity-UCS def
+/CMapType 2 def
+1 begincodespacerange
+<0000> <FFFF>
+endcodespacerange
+6 beginbfchar
+<0001> <4E2D>
+<0002> <6587>
+<0003> <4E00>
+<0004> <0031>
+<0005> <0032>
+<0006> <3001>
+endbfchar
+endcmap
+CMapName currentdict /CMap defineresource pop
+end
+end
+
+endstream
+endobj
+8 0 obj
+<< /Type /Font /Subtype /Type0 /BaseFont /T09Vertical /Encoding /Identity-V /DescendantFonts [6 0 R] /ToUnicode 7 0 R >>
+endobj
+9 0 obj
+<< /Length 115  >>
+stream
+BT
+/FH 12 Tf
+1 0 0 1 40 700 Tm
+<00010002> Tj
+ET
+BT
+/FV 20 Tf
+1 0 0 1 100 700 Tm
+[<00010002> -500 <00030004>] TJ
+ET
+
+endstream
+endobj
+10 0 obj
+<< /Type /Page /Parent 11 0 R /MediaBox [0 0 300 800] /Resources << /Font << /FH 4 0 R /FV 8 0 R >> >> /Contents 9 0 R >>
+endobj
+11 0 obj
+<< /Type /Pages /Kids [10 0 R] /Count 1 >>
+endobj
+12 0 obj
+<< /Type /Catalog /Pages 11 0 R >>
+endobj
+xref
+0 13
+0000000000 65535 f 
+0000000015 00000 n 
+0000000184 00000 n 
+0000000410 00000 n 
+0000000814 00000 n 
+0000000950 00000 n 
+0000001119 00000 n 
+0000001446 00000 n 
+0000001906 00000 n 
+0000002042 00000 n 
+0000002209 00000 n 
+0000002347 00000 n 
+0000002406 00000 n 
+trailer
+<< /Size 13 /Root 12 0 R >>
+startxref
+2457
+%%EOF

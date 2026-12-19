@@ -304,6 +304,9 @@ QW_PDF_TEXT_LOCAL void qw_pdf_paint_shape2(QwPdfExtractor *extractor,
     QwPdfTextRun run;
     size_t pixel;
 
+    if (extractor == NULL || extractor->images_only) {
+        return; /* Fidelity Form projection collects source images only. */
+    }
     {
         double page_width =
             extractor->page->media_x1 - extractor->page->media_x0;
@@ -476,6 +479,9 @@ QW_PDF_TEXT_LOCAL void qw_pdf_load_pattern_tile(QwPdfExtractor *extractor,
 
     extractor->state.pattern_tiles = NULL;
     extractor->state.pattern_count = 0;
+    if (extractor->images_only) {
+        return; /* Patterns are vector painting, not source images. */
+    }
     if (name == NULL || extractor->resources == NULL) {
         return;
     }

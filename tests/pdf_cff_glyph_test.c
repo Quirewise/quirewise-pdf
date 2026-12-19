@@ -178,19 +178,48 @@ static int check_callsubr(const char *path)
     return ok;
 }
 
+/* Default OpenType/CFF font for the optional sweep: an explicit argument,
+ * then QUIREWISE_TEST_CFF_FONT, then the platform font directory derived
+ * from SystemRoot/WINDIR instead of a hard-coded drive path. The sweep is
+ * skipped when no font is available. */
+static const char *default_cff_font_path(void)
+{
+    const char *override = getenv("QUIREWISE_TEST_CFF_FONT");
+    static char path[512];
+    const char *root;
+    if (override != NULL && override[0] != '\0') {
+        return override;
+    }
+    root = getenv("SystemRoot");
+    if (root == NULL || root[0] == '\0') {
+        root = getenv("WINDIR");
+    }
+    if (root == NULL || root[0] == '\0') {
+        return NULL;
+    }
+    if (snprintf(path, sizeof(path), "%s\\Fonts\\ROGFonts-Regular_0.otf",
+                 root) <= 0) {
+        return NULL;
+    }
+    return path;
+}
+
 int main(int argc, char **argv)
 {
     FILE *file;
     long size;
     uint8_t *data;
-    const char *path = argc > 1 ? argv[1]
-                                : "C:/Windows/Fonts/ROGFonts-Regular_0.otf";
+    const char *path = argc > 1 ? argv[1] : default_cff_font_path();
     uint8_t *cff;
     size_t cff_size = 0u;
     uint32_t glyph_count;
     uint32_t gid;
     size_t decoded = 0u;
 
+    if (path == NULL) {
+        printf("cff glyph: font not specified, skipped\n");
+        return 0;
+    }
     file = fopen(path, "rb");
     if (file == NULL) {
         printf("cff glyph: font not found, skipped\\n");

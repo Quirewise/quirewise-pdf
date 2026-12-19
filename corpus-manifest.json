@@ -1,0 +1,1864 @@
+{
+ "schema_version": "1.0",
+ "description": "Quirewise corpus owned by quirewise-pdf.",
+ "entries": [
+  {
+   "id": "pdf-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "fc7f53eb724f86c63bef6e790fdcf523cccc2978baa12bc1eb1a5d6b28e616e5",
+   "size": 619,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "最小 PDF：经典 xref、Helvetica、(Hello PDF)",
+   "path": "tests/fixtures/minimal.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "txt"
+    ]
+   }
+  },
+  {
+   "id": "pdf-02",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "52d2718edc6df0ddf4125b56c40e5c12c43ed7b0c9de4a3cde2c0e91aa8d2748",
+   "size": 1079,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "两页 PDF：Flate 内容流、WinAnsi café、Info 元数据",
+   "path": "tests/fixtures/compressed.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "txt"
+    ]
+   }
+  },
+  {
+   "id": "pdf-03",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "242e0bdb4ed3dca43b5aedc60246920678c6682fe16b497181933e9fe046c4b9",
+   "size": 1116,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "Type0 Identity-H + ToUnicode CMap：Hi!",
+   "path": "tests/fixtures/tounicode.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "txt"
+    ]
+   }
+  },
+  {
+   "id": "pdf-04",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "233e699fe4b0f476f5c14ed147a7e217bd68c8edf06c7eaf47c22776e685ec17",
+   "size": 652,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "PDF 1.5 xref 流 + 对象流（Catalog/Pages/Page 在 ObjStm 内）",
+   "path": "tests/fixtures/xrefstream.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "txt"
+    ]
+   }
+  },
+  {
+   "id": "pdf-05",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "cf6934f7d2a956dff08ca950ec05b9d4691605390ffa5dea4fc6425a28852124",
+   "size": 679,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "双栏 PDF：布局引擎按栏优先顺序重排",
+   "path": "tests/fixtures/two_columns.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "txt"
+    ]
+   }
+  },
+  {
+   "id": "pdf-damaged-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "45f8eb5aefe3a95d36d3721c35f84a6d180babb137aa4c7f5b0d08603910cc6b",
+   "size": 617,
+   "format": "pdf",
+   "category": "damaged",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "损坏的 startxref：R1 扫描重建 xref",
+   "path": "tests/fixtures/damaged_xref.pdf",
+   "expect": {
+    "read_ok": false,
+    "repair_level": "R1",
+    "repair_ok": true,
+    "convert_targets": [
+     "txt"
+    ]
+   }
+  },
+  {
+   "id": "pdf-damaged-02",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "45f8eb5aefe3a95d36d3721c35f84a6d180babb137aa4c7f5b0d08603910cc6b",
+   "size": 617,
+   "format": "pdf",
+   "category": "damaged",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "PDF xref 损坏；R2 走 R1 重建路径",
+   "path": "tests/fixtures/damaged_xref.pdf",
+   "expect": {
+    "read_ok": false,
+    "repair_level": "R2",
+    "repair_ok": true,
+    "convert_targets": []
+   }
+  },
+  {
+   "id": "negative-pdf-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "fd90ea0553e6804d7f3e3ebf9ebd422ef610e9a1d51759283e8f693352e594d8",
+   "size": 27,
+   "format": "pdf",
+   "category": "damaged",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "非 PDF 字节；R1 必须显式失败",
+   "path": "tests/fixtures/damaged/negative/not-a-pdf.pdf",
+   "expect": {
+    "read_ok": false,
+    "repair_level": "R1",
+    "repair_ok": false,
+    "convert_targets": []
+   }
+  },
+  {
+   "id": "pdf-damaged-03",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "7dfde1c06a6c400d8606c330c93767e63619852b80d98b9cdaad6a09f30a3a69",
+   "size": 713,
+   "format": "pdf",
+   "category": "damaged",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "PDF 页树为空但存在孤儿 Page 对象；R3 重建页树",
+   "path": "tests/fixtures/damaged/pdf/orphan-page.pdf",
+   "expect": {
+    "read_ok": false,
+    "repair_level": "R3",
+    "repair_ok": true,
+    "convert_targets": []
+   }
+  },
+  {
+   "id": "real-pdf-rfc2616",
+   "url": "https://www.rfc-editor.org/rfc/rfc2616.pdf",
+   "license": "IETF-Trust",
+   "sha256": "4b992042e3a18f1bb8cebbd0916c66b89b4ab179d75d552a85f48f83a222e631",
+   "size": 550558,
+   "format": "pdf",
+   "category": "real",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "open-web",
+   "notes": "RFC 2616 HTTP/1.1, 114 real pages, classic xref",
+   "path": "tests/fixtures/real/pdf/rfc2616.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "pdf",
+     "txt"
+    ]
+   }
+  },
+  {
+   "id": "real-pdf-w3c-dummy",
+   "url": "https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf",
+   "license": "W3C-Test-Suite",
+   "sha256": "3df79d34abbca99308e79cb94461c1893582604d68329a41fd4bec1885e6adb4",
+   "size": 13264,
+   "format": "pdf",
+   "category": "real",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "open-web",
+   "notes": "W3C PDF test document with real metadata",
+   "path": "tests/fixtures/simple-tounicode.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "pdf",
+     "txt"
+    ]
+   }
+  },
+  {
+   "id": "pdf-image-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "424799a30c7615620bf994d7d0b4aeeb8ca0ed706f7669b9e98ff9682fc3293a",
+   "size": 2463,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: single-page PDF whose image XObject is DCTDecode JPEG",
+   "path": "tests/fixtures/image-jpeg.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png",
+     "txt"
+    ]
+   }
+  },
+  {
+   "id": "pdf-image-chain-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "1367176412e8dbcd52669ec54e65fc52a666a8c17109d9249a755493cd6006d6",
+   "size": 1110,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: PDF image XObject with [/ASCII85Decode /DCTDecode] chain",
+   "path": "tests/fixtures/image-chain-a85-dct.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png",
+     "txt"
+    ]
+   }
+  },
+  {
+   "id": "pdf-image-cmyk-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "04f2ead9f89a1a65fdcc1dbc4d7745781430c6851523dabeaaa31dae277f757e",
+   "size": 708,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: PDF image XObject with raw 8-bit DeviceCMYK samples",
+   "path": "tests/fixtures/image-raw-cmyk.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png",
+     "txt"
+    ]
+   }
+  },
+  {
+   "id": "pdf-image-rgb16-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "12a60bfb8af88dcf867fa25fcf2ab183fcf1086ecb597c956ddc329b784b2cf5",
+   "size": 740,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: PDF image XObject with raw 16-bit DeviceRGB samples",
+   "path": "tests/fixtures/image-raw-rgb16.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png",
+     "txt"
+    ]
+   }
+  },
+  {
+   "id": "pdf-image-indexed8-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "c1da2c31ab853e71bda1ace655b01ee26dddcee80c47e8affa9accc36f5c4866",
+   "size": 701,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: PDF image XObject with an 8-bit Indexed palette",
+   "path": "tests/fixtures/image-indexed8.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png",
+     "txt"
+    ]
+   }
+  },
+  {
+   "id": "pdf-image-indexed1-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "8f689bd7698d8ee50a5818510f5630a84390ace57488aebe4f4777dc301dadc2",
+   "size": 676,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: PDF image XObject with packed 1-bit Indexed palette",
+   "path": "tests/fixtures/image-indexed1.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png",
+     "txt"
+    ]
+   }
+  },
+  {
+   "id": "pdf-image-gray1-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "69b9a584bd88f0782af36a8c0b15791597c417ddf8d79c92f44b8465024b85be",
+   "size": 663,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: PDF 1-bit DeviceGray image with /Decode [1 0]",
+   "path": "tests/fixtures/image-gray1-inverted.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png",
+     "txt"
+    ]
+   }
+  },
+  {
+   "id": "pdf-image-lab-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "6ce2679d5f79c28c69093b33cb89dc3771305c92563c2a01629bddcf00c4d285",
+   "size": 896,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: PDF image XObject with a Lab colour space",
+   "path": "tests/fixtures/image-lab.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png",
+     "txt"
+    ]
+   }
+  },
+  {
+   "id": "pdf-image-calgray-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "c52e14f24d66cb8c13023a2ac2c5d24e28c37307dd3d23a39e858fa761ad5a4f",
+   "size": 755,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: PDF image XObject with a CalGray colour space",
+   "path": "tests/fixtures/image-calgray.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png",
+     "txt"
+    ]
+   }
+  },
+  {
+   "id": "pdf-image-smask-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "22995f05f486fbbbf4acf96ff1709f22b8d17b49d5c08d13fc5fcd24169e161d",
+   "size": 1077,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: PDF image XObject with an /SMask alpha channel",
+   "path": "tests/fixtures/image-smask.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png",
+     "txt"
+    ]
+   }
+  },
+  {
+   "id": "pdf-reals-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "d4ac277ed8bfdccd5cd98a8ce7c30cc08e75e775c5fc4bed3c08438ffb194c05",
+   "size": 842,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: PDF with a fractional /MediaBox to cover real-number parsing",
+   "path": "tests/fixtures/page-reals.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png",
+     "txt"
+    ]
+   }
+  },
+  {
+   "id": "pdf-image-mask-key-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "fa85934f18867762275a5a19787216ece7b29344b2d8aaafd5a73e88a63e1c9d",
+   "size": 862,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: PDF image XObject with a /Mask colour-key array",
+   "path": "tests/fixtures/image-mask-key.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png",
+     "txt"
+    ]
+   }
+  },
+  {
+   "id": "pdf-image-stencil-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "457786ba452a3b3059fd990ad0f62b6fbc0e0970fe8c62c246abd56f2cc29a3d",
+   "size": 657,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: PDF /ImageMask true stencil mask image",
+   "path": "tests/fixtures/image-mask-stencil.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png",
+     "txt"
+    ]
+   }
+  },
+  {
+   "id": "pdf-image-g32d-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "20ca750bd658539fb0f4cd1eebef401935045d76d49660ac1d712cf499603a9a",
+   "size": 1137,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: PDF /CCITTFaxDecode with K = 1 (two-dimensional Group 3)",
+   "path": "tests/fixtures/image-ccitt-g32d.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-image-indexed-lab-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "978fce545b3de167ffb0891bc4772a8145145983e4c612a496fc1e2153c70a08",
+   "size": 762,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: /Indexed palette with a Lab base space",
+   "path": "tests/fixtures/image-indexed-lab.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-image-inline-raw-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "bad827203738f2af52aff47878b6133f5445d1d916d2af23ed728f28f9dcce7b",
+   "size": 660,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: inline image: raw RGB",
+   "path": "tests/fixtures/image-inline-raw.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-image-inline-dct-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "7e9d64afe7909d23d8028677835b7e6dfe815b139ec33855b9df1e56ec815c66",
+   "size": 779,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: inline image: DCTDecode JPEG",
+   "path": "tests/fixtures/image-inline-dct.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-image-inline-flate-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "3db0ea1205117562f2f6b21ba93548e45249f69ccf4fff443cc8fcda9142c5de",
+   "size": 578,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: inline image with a FlateDecode filter",
+   "path": "tests/fixtures/image-inline-flate.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-separation-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "4ebbf108b5f7d38b4a8bb6fffd78beb175fadf40460211915e2c43c9ad2ac0db",
+   "size": 796,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: Separation colour space with a type 2 tint transform",
+   "path": "tests/fixtures/image-separation.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-devicen-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "68f9e7c15f9b7f12c5b380b8d8475c6ffb4ad70871b4107c9492823dcb4a789f",
+   "size": 876,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: DeviceN colour space with a 2-D sampled function",
+   "path": "tests/fixtures/image-devicen.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-type4-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "a4140f9b3fffbebf5334e76e0e058865c70b64d6ad321f8b52655b2340909f11",
+   "size": 845,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: Separation colour space with a type 4 tint transform",
+   "path": "tests/fixtures/image-type4.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-cmyk-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "8637af23a33102e40df8ca7e529c207a130052ab260c4670467b7870dd7018f5",
+   "size": 2014,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: DeviceCMYK image XObject (four-component samples)",
+   "path": "tests/fixtures/image-cmyk.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-group4-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "7db2f6762078974e20d88f466b4396b82f8971fbe2ee34ee4e515e7ac688db01",
+   "size": 2020,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: CCITTFaxDecode Group 4 image with array DecodeParms",
+   "path": "tests/fixtures/image-group4.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-indexed-stream-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "8860076a9de83efdc30676cda453c95c26409f145a04c962d4b86bf9213cffea",
+   "size": 2008,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: Indexed colour space whose lookup table is a stream",
+   "path": "tests/fixtures/image-indexed-stream.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-alpha-smask-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "3b91e4df5c4aee95962d7d4b5a6df8b90a6f9aa5631c6345b0190705bbe06702",
+   "size": 2218,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: image with an /SMask alpha channel",
+   "path": "tests/fixtures/image-alpha-smask.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-filter-hex-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "a7d91cf99694c17e4bb91b1056b690e0cff4f082b0feccfc29fec41f69c029ad",
+   "size": 961,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: image stream with ASCIIHexDecode",
+   "path": "tests/fixtures/image-filter-hex.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-filter-lzw-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "fcee9a103fce2823fc06a82982749cd41c575b9f5e6355700734e7a1a97f0b2d",
+   "size": 779,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: image stream with LZWDecode",
+   "path": "tests/fixtures/image-filter-lzw.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-filter-predictor-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "40cd8d42cd43d764dcc05baa0c7cebbe406763e7a338f8040709abec7c4c2b8a",
+   "size": 783,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: image stream with FlateDecode and PNG predictor",
+   "path": "tests/fixtures/image-filter-predictor.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-stencil-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "6ebb36355cce4db39564d43bd3b6feb7050fcfabacc69663571ce760a31c0078",
+   "size": 647,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: 1-bit /ImageMask stencil",
+   "path": "tests/fixtures/image-stencil.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-gray-decode-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "37d92570918811f939beddf363fb00a565b186d10ef7f8673b24f356ede110bf",
+   "size": 726,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: DeviceGray image with an inverted /Decode array",
+   "path": "tests/fixtures/image-gray-decode.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-page-scaled-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "af4c22c6447ba69be958ad849fbef00b68ce489b2c86b4b5c5e06703e77e1d1b",
+   "size": 2107,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: page whose image XObject is scaled by the CTM",
+   "path": "tests/fixtures/image-page-scaled.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-page-multi-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "5c0afd46921e810d10215f6caae44c1a192e0b665844c95ff96741560ff8e01e",
+   "size": 1237,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: page with two overlapping image XObjects at different scales",
+   "path": "tests/fixtures/image-page-multi.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-rotate90-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "dca357d0dc253ec54e8b289e03ce8fd814fffa00aa637a478081077f289d28e2",
+   "size": 803,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: page with /Rotate 90 and an image XObject",
+   "path": "tests/fixtures/image-page-rotate90.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-rotate180-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "49ee6a9099c12d14058f691cadb1c5657c138bd460b59510dd4ef64d2a7b9692",
+   "size": 804,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: page with /Rotate 180 and an image XObject",
+   "path": "tests/fixtures/image-page-rotate180.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-rotate270-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "64689a0c3196a5813eb81141fdb7a6ca3985c704e771cb4092457892e1808e1d",
+   "size": 804,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: page with /Rotate 270 and an image XObject",
+   "path": "tests/fixtures/image-page-rotate270.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-inline-decode-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "1b9af2cab708e5d027f2edd95b96c32000963a824b9d5db1f060c351ce903cab",
+   "size": 525,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: inline gray image with an inline /D decode array",
+   "path": "tests/fixtures/image-inline-decode.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-inline-ccitt-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "2ef016fef5fa844034d92a8fb646dc0b3bc37fb3fe08cfad1fe547abd30be5c1",
+   "size": 520,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: inline CCITT Group 4 image with /DP parameters",
+   "path": "tests/fixtures/image-inline-ccitt.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-inline-stencil-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "12e566eb878eb805a17ccdc4be6def4fea75236670f9ea890f4ed3cce26aafc9",
+   "size": 477,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: inline /ImageMask stencil with a decode array",
+   "path": "tests/fixtures/image-inline-stencil.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-inline-filter-array-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "241271825e449013389c1278dafb7d20fb4b84c8c4e7b29e2279c69098d13163",
+   "size": 667,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: inline image with an [/AHx /Fl] filter array",
+   "path": "tests/fixtures/image-inline-filter-array.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-rotate-scale-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "03898c9a8c545b367e5b5cd2f78a7a7c88b599654c8c0dc757a012794ffaf31a",
+   "size": 1925,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: rotated and scaled image XObject",
+   "path": "tests/fixtures/image-rotate-scale.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-negate-jpeg-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "b06be575fb504a4040ed8f165e64273330625c530584b69d98b31b592b5d9a6e",
+   "size": 2643,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: negated DCT image",
+   "path": "tests/fixtures/image-negate-jpeg.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-alpha-mask-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "fb99051dc599a83ed93f3236b08fdb6ea01c32bc91bab2e50d5dd65136ffb77d",
+   "size": 2238,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: image with an /SMask plus a /Mask colour key",
+   "path": "tests/fixtures/image-alpha-mask.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-indexed4-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "3790902f56d4539da6f47a104c55b4f011e95e039b09083e557b5e002b79eff7",
+   "size": 754,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: 4-bit indexed image with a four-entry palette",
+   "path": "tests/fixtures/image-indexed4.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-smask-decode-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "b1bfc540dbe71a8307a86a1c0fc90951ba7ff96c731a9e7dcc445f8f92b2f027",
+   "size": 1031,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: /SMask carrying an inverted /Decode array",
+   "path": "tests/fixtures/image-smask-decode.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-flip-h-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "dd2679f687408d60dc906c66a937ac09330826eff5b7ed867cf40aa2daef45a3",
+   "size": 794,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: horizontally mirrored image CTM",
+   "path": "tests/fixtures/image-flip-h.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-flip-v-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "23545ce209bf55abccb2f0bf316b250cfca05f11b8935b0cee73c572c391fb65",
+   "size": 794,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: vertically mirrored image CTM",
+   "path": "tests/fixtures/image-flip-v.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-smask-1bit-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "2f9888bfe90c24a9a24cc0a7c3583c00364220de21c3589f88163db5ab3f9fed",
+   "size": 1228,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: image with a 1-bit /SMask",
+   "path": "tests/fixtures/image-smask-1bit.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-smask-4bit-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "ff34a4be5200b5941c6d7d5bf090e6402788454fd3182c71cd8a39791d365ff6",
+   "size": 1276,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: image with a 4-bit /SMask",
+   "path": "tests/fixtures/image-smask-4bit.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-dct-smask-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "ef9b068725332259fe8eedcf3f1eb495f1c46c482891e945555ac42ae12d6515",
+   "size": 1381,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: DCT image composited with an 8-bit /SMask",
+   "path": "tests/fixtures/image-dct-smask.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-dct-flip-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "63b40f07a0fa8576c7ff29e2f197dd012c6ec82d57f0344c016c6feef2d301a5",
+   "size": 1010,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: DCT image drawn through a mirrored CTM",
+   "path": "tests/fixtures/image-dct-flip.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-inline-indexed-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "23584c8d2b685de101c6c7bfc21617a163a48c2253cbccbc0b40da8688e5598a",
+   "size": 633,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: inline image with an inline /Indexed colour space",
+   "path": "tests/fixtures/image-inline-indexed.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-inline-mask-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "36e57946939def094db9682371cc578311521aa2f6f17f7d0b30dc9ce64c14b8",
+   "size": 879,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: inline image with a /Mask colour key",
+   "path": "tests/fixtures/image-inline-mask.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-inline-im-mask-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "cbd5ae12e62df88d6ffa0ebb811dcaed4f6ddc5fee4b4116aa828eb6e2265edf",
+   "size": 502,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: inline ImageMask tinted with the fill colour",
+   "path": "tests/fixtures/image-inline-im-mask.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-jpx-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "87b54c1e25329084eeb07565a7d1f4b62d821a4d859ca092260dac168060a2e1",
+   "size": 6689,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: JPXDecode (JPEG 2000) image XObject in a filter array",
+   "path": "tests/fixtures/image-jpx.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-dct-decode-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "09b9a8ba8d175877fb30c4d434c97d1d076255f9378d4f4468af6bb6b194108f",
+   "size": 1840,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: DCTDecode image with an inverting /Decode array",
+   "path": "tests/fixtures/image-dct-decode.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-cmyk-jpeg-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "8b5c70fbb455410a7dafd2e7c80cebec369b453b787ef63837519e9dee44a4c6",
+   "size": 9837,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf writer: four-component CMYK JPEG embedded as DeviceCMYK",
+   "path": "tests/fixtures/image-cmyk-jpeg.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png",
+     "pdf"
+    ]
+   }
+  },
+  {
+   "id": "pdf-gray16-mask-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "4688fb140c16897364b4ab7d16bc16a4855e831e46c564ee2a6af9526bc5d8be",
+   "size": 699,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: 16-bit DeviceGray image with a /Mask colour key",
+   "path": "tests/fixtures/image-gray16-mask.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-indexed4-mask-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "85af9ad01c5f328802fcde20380ca852668e30324785265d5c1d8b7948b7161b",
+   "size": 749,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: 4-bit /Indexed image with a base-space /Mask key",
+   "path": "tests/fixtures/image-indexed4-mask.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-dct-smask-mask-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "5eaa19199b6cabb1bdfa225564dbf182b1b4cd37b731d654b28e6d98eec5479d",
+   "size": 1052,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: DCTDecode (JPEG) soft mask over an RGB image",
+   "path": "tests/fixtures/image-dct-smask-mask.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-jpx-decode-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "f2f7d5e849eb6f1e2a0783d045042ee94f87efaa4566c9c56430ceb9fa58d56d",
+   "size": 5366,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: JPXDecode image with an inverting /Decode array",
+   "path": "tests/fixtures/image-jpx-decode.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-jpx-smask-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "bba93591593ab1d49e4f86544b688901e9ed9f8b4abd787b1596cfa910f9a5bc",
+   "size": 1279,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: JPXDecode image with a DCT soft mask",
+   "path": "tests/fixtures/image-jpx-smask.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-shading-axial-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "124f44be02c9192e5a20a97685b38f92a011b2bfc3adf23667d83bfca1202357",
+   "size": 659,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: axial /ShadingType 2 gradient painted with sh",
+   "path": "tests/fixtures/shading-axial.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-shading-radial-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "c189ace68369d741eb1af18d76854c3a151f12ba1b3ae420cd347eb8e90e0221",
+   "size": 662,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: radial /ShadingType 3 gradient painted with sh",
+   "path": "tests/fixtures/shading-radial.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-fill-rect-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "b66584707b48993ff6e189f99611eaf6bf6b2fd3b8b477b9e2cecca7a788c12a",
+   "size": 434,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: solid rectangle path fill",
+   "path": "tests/fixtures/fill-rect.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-fill-two-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "d184358c66f3dd1fa781b169647c3c7c26cee562f6e0bd06072b56f777ae444b",
+   "size": 455,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: two rectangle path fills",
+   "path": "tests/fixtures/fill-two.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-fill-triangle-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "ac6ebb277e83096b4d9e5c3e486b1b397171aa4f1b9d72a4799c78695caa18ed",
+   "size": 441,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: solid triangle path fill (no antialiasing)",
+   "path": "tests/fixtures/fill-triangle.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-fill-evenodd-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "19add19ef097c2bd273687a99c173be21f71cfa6b36bf57c837c7d11478a86a4",
+   "size": 444,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: even-odd triangle path fill (no antialiasing)",
+   "path": "tests/fixtures/fill-evenodd.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-stroke-rect-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "02051b32d9bf0bfd6c85e2ffe1b44bfc84584869eec8d975437fc4b480723038",
+   "size": 438,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: stroked rectangle path (no antialiasing)",
+   "path": "tests/fixtures/stroke-rect.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-stroke-thick-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "fd475c272fec0ceeb0d3e6a03dde6afde845d818f21ebbac4733d05bff33c8bd",
+   "size": 440,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: thick stroked rectangle path (no antialiasing)",
+   "path": "tests/fixtures/stroke-thick.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-clip-fill-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "ce528f18971f239f1221018ebaa315fff0935e26c820c81ff9ce8a35ac7ce7ae",
+   "size": 450,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: clipped solid fill",
+   "path": "tests/fixtures/clip-fill.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-clip-nested-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "ec173c2c5f3aeaf871ff12f7c112b6b3481520099b97470220580c7c51508706",
+   "size": 450,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: nested clip rectangles",
+   "path": "tests/fixtures/clip-nested.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-clip-image-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "c96ed48b29b98f11bc9742c840831c379684a82036c433ed237bb53e85052d9a",
+   "size": 698,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: image cropped by a re W n clip",
+   "path": "tests/fixtures/clip-image.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-cropbox-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "e87d2caf7abba2f72c30cc993d0b05d4cb4cf38aabe2b919ad95efd35ba83d85",
+   "size": 703,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: page /CropBox clips the image over the MediaBox",
+   "path": "tests/fixtures/cropbox.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-dash-line-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "ffbf02466246484815443c0d8960608ee3ee948428e6cc72aa2b67e5b8205302",
+   "size": 449,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: dashed straight stroke",
+   "path": "tests/fixtures/dash-line.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-dash-rect-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "f69ab57a7b8b95b61f9d374da4903e5acf75ab2d0a5b1edac6f08869462bef1d",
+   "size": 448,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: dashed rectangle stroke",
+   "path": "tests/fixtures/dash-rect.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-bezier-circle-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "fb1bbb6a26186ab3bfbd08a7ee186432d8b6cc220630412b87858f4b06a3301f",
+   "size": 584,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: filled circle from four cubics",
+   "path": "tests/fixtures/bezier-circle.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-bezier-vy-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "ac595cc6aa1898d382c0feebc362f1916f60931d9ca644d31578c3874418e908",
+   "size": 453,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: filled curve using v and y operators",
+   "path": "tests/fixtures/bezier-vy.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-type3-glyph-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "971b32ec2ad18b1109e9c542168616ce4ad0a212e91c8ac2db994a462e6508e8",
+   "size": 862,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: Type3 glyph painted as a filled square",
+   "path": "tests/fixtures/type3-glyph.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-type3-two-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "4d2fef9370724d435a105807c278a2c9387e972623ace83e2c1e292b85ab9343",
+   "size": 1018,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: two Type3 glyphs (fill and stroke)",
+   "path": "tests/fixtures/type3-two.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-ttf-text-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "b799f10e341fb38cd7fde4a3fccb1c9b08e62324af4d5ff302db39410593ac13",
+   "size": 38172,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: embedded TrueType text rendered from glyph outlines",
+   "path": "tests/fixtures/ttf-text.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  },
+  {
+   "id": "pdf-cff-text-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "49f7e1694b4537eca35aa45a2ef28108fb6a6edd10836b17c56a1765c46795aa",
+   "size": 5972,
+   "format": "pdf",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "pdf reader: embedded bare CFF (Type1C) text rendered via the Type2 charstring interpreter",
+   "path": "tests/fixtures/cff-text.pdf",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  }
+ ]
+}

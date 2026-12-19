@@ -1,0 +1,54 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+2 0 obj
+<< /Length 1531  >>
+stream
+BT /F1 8 Tf 1 0 0 1 60.000 812.000 Tm (Two Column Journal 7) Tj ET
+BT /F1 18 Tf 1 0 0 1 170.457 760.000 Tm (Columns and Reading Order) Tj ET
+BT /F1 11 Tf 1 0 0 1 204.904 732.000 Tm (Grace Hopper and Donald Knuth) Tj ET
+BT /F1 11 Tf 1 0 0 1 78.000 700.000 Tm (Abstract. We compare geometric and structural reading order on a two-column page) Tj ET
+BT /F1 11 Tf 1 0 0 1 60.000 686.000 Tm (with an untagged producer, and we keep the uncertainty visible on the page.) Tj ET
+BT /F1 13 Tf 1 0 0 1 60.000 640.000 Tm (1 Method) Tj ET
+BT /F1 11 Tf 1 0 0 1 78.000 610.000 Tm (The left column is read before the) Tj ET
+BT /F1 11 Tf 1 0 0 1 60.000 596.000 Tm (right column. Its lines carry the first part) Tj ET
+BT /F1 11 Tf 1 0 0 1 60.000 582.000 Tm (of the argument and end on a short last) Tj ET
+BT /F1 11 Tf 1 0 0 1 60.000 568.000 Tm (line.) Tj ET
+BT /F1 11 Tf 1 0 0 1 78.000 538.000 Tm (A second left paragraph follows with) Tj ET
+BT /F1 11 Tf 1 0 0 1 60.000 524.000 Tm (indentation and a short end.) Tj ET
+BT /F1 13 Tf 1 0 0 1 320.000 640.000 Tm (2 Results) Tj ET
+BT /F1 11 Tf 1 0 0 1 338.000 610.000 Tm (The right column comes after the) Tj ET
+BT /F1 11 Tf 1 0 0 1 320.000 596.000 Tm (whole left column. Its heading and) Tj ET
+BT /F1 11 Tf 1 0 0 1 320.000 582.000 Tm (paragraphs follow the same rules.) Tj ET
+BT /F1 11 Tf 1 0 0 1 338.000 552.000 Tm (A second right paragraph closes the) Tj ET
+BT /F1 11 Tf 1 0 0 1 320.000 538.000 Tm (page with a short last line.) Tj ET
+/Artifact BMC
+BT /F1 8 Tf 1 0 0 1 290.000 24.000 Tm (7) Tj ET
+EMC
+
+endstream
+endobj
+3 0 obj
+<< /Type /Page /Parent 1 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 2 0 R >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Type /Catalog /Pages 1 0 R >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000015 00000 n 
+0000000072 00000 n 
+0000001656 00000 n 
+0000001782 00000 n 
+0000001879 00000 n 
+trailer
+<< /Size 6 /Root 5 0 R >>
+startxref
+1928
+%%EOF

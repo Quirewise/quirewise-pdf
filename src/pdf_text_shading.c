@@ -34,6 +34,9 @@ QW_PDF_TEXT_LOCAL void qw_pdf_show_shading(QwPdfExtractor *extractor, const char
     QwPdfTextRun run;
     size_t pixel;
 
+    if (extractor == NULL || extractor->images_only) {
+        return; /* Shadings are vector painting, not source images. */
+    }
     if (resources == NULL || name == NULL) {
         return;
     }

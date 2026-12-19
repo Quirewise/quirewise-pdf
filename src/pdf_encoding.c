@@ -19,6 +19,7 @@
 
 #include "quirewise/pdf/internal/pdf_internal.h"
 #include "pdf_encoding.h"
+#include "pdf_font_mapping.h"
 
 /* A CMap code is at most 4 bytes; destination strings are short UTF-16BE. */
 #define QW_PDF_CMAP_MAX_CODE_BYTES 4u
@@ -1236,151 +1237,13 @@ int qw_pdf_cmap_decode(const QwPdfCMap *cmap, const uint8_t *data, size_t size,
     return QW_STATUS_OK;
 }
 
-static int qw_pdf_encoding_codepoint(const QwPdfEncoding *encoding,
-                                     uint32_t code) {
-    if (encoding == NULL || code > 255u) {
-        return 0;
-    }
-    return (int)encoding->codepoint[code];
-}
-
-typedef struct QwPdfCmapCacheEntry {
-    QwPdfObj *font;
-    QwPdfCMap *cmap;
-    struct QwPdfCmapCacheEntry *next;
-} QwPdfCmapCacheEntry;
-
-static QwPdfCMap *qw_pdf_cached_font_cmap(QwPdfDocument *document,
-                                          QwPdfObj *font) {
-    QwPdfCmapCacheEntry *entry =
-        (QwPdfCmapCacheEntry *)document->cmap_cache;
-    while (entry != NULL) {
-        if (entry->font == font) {
-            return entry->cmap;
-        }
-        entry = entry->next;
-    }
-    return NULL;
-}
-
-static void qw_pdf_store_font_cmap(QwPdfDocument *document, QwPdfObj *font,
-                                   QwPdfCMap *cmap) {
-    QwPdfCmapCacheEntry *entry = (QwPdfCmapCacheEntry *)qw_arena_zalloc(
-        document->arena, sizeof(*entry), sizeof(void *));
-    if (entry == NULL) {
-        return;
-    }
-    entry->font = font;
-    entry->cmap = cmap;
-    entry->next = (QwPdfCmapCacheEntry *)document->cmap_cache;
-    document->cmap_cache = entry;
-}
-
+/* K2: the public query helpers delegate to the T04 mapping engine.  The
+ * legacy single-byte CMap decoder above remains only for the frozen legacy
+ * text-run extractor; new K1 producers use pdf_font_mapping.h. */
 QwStatus qw_pdf_font_code_unicode(QwPdfDocument *document, QwPdfObj *font,
                                   uint32_t code, uint32_t *out_codepoint) {
-    QwPdfObj *encoding;
-    QwPdfObj *to_unicode;
-    const char *base_name = NULL;
-    const char *difference_names[256] = {0};
-    size_t difference_count = 256u;
-    int current_code = 0;
-    QwPdfEncoding *simple = NULL;
-
-    if (document == NULL || font == NULL || out_codepoint == NULL ||
-        font->kind != QW_PDF_DICT) {
-        return QW_STATUS_ERR_INVALID_ARGUMENT;
-    }
-    to_unicode = qw_pdf_resolve(
-        document, qw_pdf_dict_get(document, font, "ToUnicode"));
-    if (to_unicode != NULL && to_unicode->kind == QW_PDF_STREAM) {
-        QwPdfCMap *cmap = qw_pdf_cached_font_cmap(document, font);
-        if (cmap == NULL) {
-            QwBuffer buffer;
-            QwError error;
-            qw_error_clear(&error);
-            qw_buffer_init(&buffer);
-            if (qw_pdf_stream_decode(document, to_unicode, &buffer, &error) ==
-                QW_STATUS_OK) {
-                QwPdfCMap *parsed = NULL;
-                if (qw_pdf_cmap_parse(document->arena, buffer.data,
-                                      buffer.size, &parsed) == QW_STATUS_OK &&
-                    parsed != NULL) {
-                    qw_pdf_store_font_cmap(document, font, parsed);
-                    cmap = parsed;
-                }
-            }
-            qw_buffer_free(&buffer);
-        }
-        if (cmap != NULL) {
-                uint8_t one = (uint8_t)code;
-                QwBuffer text;
-                qw_buffer_init(&text);
-                if (qw_pdf_cmap_decode(cmap, &one, 1u, &text) ==
-                        QW_STATUS_OK &&
-                    text.size > 0u) {
-                    const uint8_t *u = text.data;
-                    uint32_t cp = u[0];
-                    if (cp >= 0xC0u && text.size >= 2u) {
-                        cp = ((cp & 0x1Fu) << 6) | (u[1] & 0x3Fu);
-                        if ((cp & 0x800u) != 0u && text.size >= 3u) {
-                            cp = ((cp & 0x3FFu) << 6) | (u[2] & 0x3Fu);
-                        }
-                    }
-                    if (cp != 0xFFFDu) {
-                        *out_codepoint = cp;
-                        qw_buffer_free(&text);
-                        return QW_STATUS_OK;
-                    }
-                }
-                qw_buffer_free(&text);
-        }
-    }
-    encoding = qw_pdf_resolve(document,
-                              qw_pdf_dict_get(document, font, "Encoding"));
-    if (encoding != NULL && encoding->kind == QW_PDF_DICT) {
-        base_name = qw_pdf_obj_name(
-            document, qw_pdf_dict_get(document, encoding, "BaseEncoding"));
-        {
-            QwPdfObj *differences = qw_pdf_resolve(
-                document, qw_pdf_dict_get(document, encoding, "Differences"));
-            if (differences != NULL && differences->kind == QW_PDF_ARRAY) {
-                size_t i;
-                for (i = 0u; i < differences->value.array.count; ++i) {
-                    QwPdfObj *item = qw_pdf_resolve(
-                        document, differences->value.array.items[i]);
-                    if (item != NULL && item->kind == QW_PDF_INT) {
-                        current_code = (int)item->value.integer;
-                    } else if (item != NULL &&
-                               (item->kind == QW_PDF_NAME ||
-                                item->kind == QW_PDF_STRING)) {
-                        if (current_code >= 0 && current_code <= 255) {
-                            difference_names[current_code] =
-                                item->kind == QW_PDF_NAME
-                                    ? item->value.name
-                                    : (const char *)item->value.string.data;
-                        }
-                        ++current_code;
-                    }
-                }
-            }
-        }
-    } else if (encoding != NULL) {
-        base_name = qw_pdf_obj_name(document, encoding);
-    }
-    if (qw_pdf_encoding_create(document->arena, base_name, 0,
-                               difference_names, difference_count,
-                               &simple) != QW_STATUS_OK) {
-        return QW_STATUS_ERR_UNSUPPORTED;
-    }
-    {
-        int cp = qw_pdf_encoding_codepoint(simple, code);
-        if (cp != 0) {
-            *out_codepoint = (uint32_t)cp;
-            return QW_STATUS_OK;
-        }
-    }
-    *out_codepoint = code;
-    return QW_STATUS_OK;
+    return (QwStatus)qw_pdf_mapping_query_unicode(document, font, code,
+                                                  out_codepoint);
 }
 
 int qw_pdf_unicode_to_glyph_name(uint32_t codepoint, char *out,
@@ -1421,54 +1284,6 @@ int qw_pdf_unicode_to_glyph_name(uint32_t codepoint, char *out,
 QwStatus qw_pdf_font_code_glyph_name(QwPdfDocument *document, QwPdfObj *font,
                                      uint32_t code, char *out,
                                      size_t capacity) {
-    QwPdfObj *encoding;
-    if (document == NULL || font == NULL || out == NULL || capacity < 2u ||
-        font->kind != QW_PDF_DICT) {
-        return QW_STATUS_ERR_INVALID_ARGUMENT;
-    }
-    encoding = qw_pdf_resolve(document,
-                              qw_pdf_dict_get(document, font, "Encoding"));
-    if (encoding != NULL && encoding->kind == QW_PDF_DICT) {
-        QwPdfObj *differences = qw_pdf_resolve(
-            document, qw_pdf_dict_get(document, encoding, "Differences"));
-        if (differences != NULL && differences->kind == QW_PDF_ARRAY) {
-            int current = 0;
-            size_t i;
-            for (i = 0u; i < differences->value.array.count; ++i) {
-                QwPdfObj *item = qw_pdf_resolve(
-                    document, differences->value.array.items[i]);
-                if (item != NULL && item->kind == QW_PDF_INT) {
-                    current = (int)item->value.integer;
-                } else if (item != NULL &&
-                           (item->kind == QW_PDF_NAME ||
-                            item->kind == QW_PDF_STRING)) {
-                    if (current == (int)code) {
-                        const char *name =
-                            item->kind == QW_PDF_NAME
-                                ? item->value.name
-                                : (const char *)item->value.string.data;
-                        size_t length = strlen(name);
-                        if (length >= capacity) {
-                            length = capacity - 1u;
-                        }
-                        memcpy(out, name, length);
-                        out[length] = '\0';
-                        return QW_STATUS_OK;
-                    }
-                    ++current;
-                }
-            }
-        }
-    }
-    {
-        uint32_t unicode = code;
-        if (qw_pdf_font_code_unicode(document, font, code, &unicode) !=
-            QW_STATUS_OK) {
-            unicode = code;
-        }
-        if (qw_pdf_unicode_to_glyph_name(unicode, out, capacity)) {
-            return QW_STATUS_OK;
-        }
-    }
-    return QW_STATUS_ERR_UNSUPPORTED;
+    return (QwStatus)qw_pdf_mapping_query_glyph_name(document, font, code, out,
+                                                     capacity);
 }

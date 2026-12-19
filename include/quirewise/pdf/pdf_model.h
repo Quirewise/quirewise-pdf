@@ -6,6 +6,17 @@
  * extraction, stream decoding and glyph-outline access used by the
  * quirewise-pdf-view, quirewise-pdf-render and quirewise-pdf-raster packages.
  *
+ * Model version 2.0.0, ABI 2 (layout, the layout model). The canonical positioned-text
+ * contract is the immutable glyph layout snapshot declared in
+ * quirewise/pdf/pdf_layout.h (included below, layout model 1.0.0/ABI 1).
+ * The QwPdfTextRun / QwPdfPageText / qw_pdf_extract_text* declarations at
+ * the bottom of this header are the frozen legacy v1 extraction model kept
+ * only so the current N0 view/raster consumers keep compiling and passing;
+ * they are not extended, receive no new fields and are not a compatibility
+ * layer for the layout snapshot. They are deleted when the snapshot and
+ * display-list consumers switch to the layout snapshot (planned PDF model ABI 3). The layout
+ * model never falls back to them.
+ *
  * This header is installed and is included by quirewise/pdf/pdf.h, which is
  * the single public include for the PDF package. The declarations here are
  * the stable contract for the read side; parser, writer and composition
@@ -30,12 +41,25 @@
  * added or changed together with the library and its in-tree consumers. The
  * public header is installed so downstream packages compile against the same
  * definitions instead of copying them.
+ * Public model version: QW_PDF_MODEL_VERSION_*. Binary-incompatible changes
+ * to the public model declarations bump QW_PDF_MODEL_ABI_VERSION; consumers
+ * can compare it with qw_pdf_model_abi_version() at runtime. The layout
+ * snapshot has its own version/ABI in pdf_layout.h. The layout model is the
+ * only module that edits declarations under include/quirewise/pdf/; see the
+ * field request rules in pdf_layout.h.
  */
 
 #include <stddef.h>
 #include <stdint.h>
 
 #include "quirewise/core/core.h"
+#include "quirewise/pdf/pdf_layout.h"
+
+#define QW_PDF_MODEL_VERSION_MAJOR 2u
+#define QW_PDF_MODEL_VERSION_MINOR 0u
+#define QW_PDF_MODEL_VERSION_PATCH 0u
+/* Bumped only for binary-incompatible changes to the public PDF model. */
+#define QW_PDF_MODEL_ABI_VERSION 2u
 
 #ifdef __cplusplus
 extern "C" {
@@ -238,6 +262,10 @@ typedef struct QwPdfPageText {
     size_t run_count;
 } QwPdfPageText;
 
+/* Runtime model version/ABI queries (implemented in src/pdf_layout.c). */
+QW_API uint32_t qw_pdf_model_abi_version(void);
+QW_API const char *qw_pdf_model_version_string(void);
+
 /* Drops the font cache. Fonts cached by the extractor live in the
  * caller-supplied arena, so the owner must clear the cache before that
  * arena is destroyed. */
@@ -369,6 +397,30 @@ void qw_pdf_cff_font_matrix(const uint8_t *cff, size_t cff_size, double *a,
                             double *d);
 void qw_pdf_cff_font_transform(const uint8_t *cff, size_t cff_size,
                                double matrix[6]);
+
+/* Type 1 (/FontFile) charstring outlines, flattened to polylines by
+ * src/font/pdf_type1_glyph.c. Coordinates are in 1/1000 em font units with the
+ * y axis up; `contour_end[i]` is the last point index of contour i. */
+#define QW_PDF_TYPE1_GLYPHS 1
+
+typedef struct QwPdfType1Glyph {
+    float *x;
+    float *y;
+    size_t count;
+    size_t capacity;
+    size_t *contour_end;
+    size_t contour_count;
+    size_t contour_capacity;
+    int16_t units_per_em;
+} QwPdfType1Glyph;
+
+int qw_pdf_type1_probe(const uint8_t *data, size_t size);
+uint32_t qw_pdf_type1_glyph_count(const uint8_t *data, size_t size);
+int qw_pdf_type1_gid_for_name(const uint8_t *data, size_t size,
+                              const char *name, uint32_t *out_gid);
+int qw_pdf_type1_glyph_outline(const uint8_t *data, size_t size, uint32_t gid,
+                               QwPdfType1Glyph *glyph);
+void qw_pdf_type1_glyph_free(QwPdfType1Glyph *glyph);
 
 /* Maps a simple-font character code to a Unicode scalar using the font's
  * /Encoding (base encoding + /Differences) and /ToUnicode CMap. */
