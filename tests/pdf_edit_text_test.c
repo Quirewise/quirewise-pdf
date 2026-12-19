@@ -2423,10 +2423,262 @@ static void test_rfc_independent(void) {
     free(input);
 }
 
+/* Review-fix regression (P1): a direct Form XObject with no /Resources of its
+ * own must inherit the page's resource dictionary through its parent scope;
+ * its /F1 font must be mapped via scope 1 with resources_inherited=1 to the
+ * Helvetica object 6, not through a name-only/global fallback. */
+static void test_form_inherited_resources_direct(void) {
+    const char *label = "form-inherited-direct";
+    uint8_t *input = NULL;
+    size_t input_size = 0u;
+    QwReport *report;
+    QwPdfEdit *edit;
+    QwPdfEditTextSnapshot *snapshot;
+    QwPdfEditTextInfo info;
+    QwPdfEditTextScopeMap root_map;
+    QwPdfEditTextScopeMap form_map;
+    QwPdfEditTextFontMap font;
+    QwPdfEditTextLocation loc;
+    const QwPdfLayoutSnapshot *layout;
+    const QwPdfLayoutSourceChar *source;
+    QwArena *arena;
+    QwPdfDocument *raw;
+    char text[128];
+
+    check(read_file(QW_PDF_EDIT_TEXT_FIXTURE_DIR "/form-inherited-resources.pdf",
+                    &input, &input_size),
+          "%s: read self-authored direct inherited-Form fixture", label);
+    if (input == NULL) return;
+    arena = qw_arena_create(65536);
+    raw = raw_open(input, input_size, arena);
+    report = qw_report_create();
+    edit = open_editor(input, input_size, report);
+    check(edit != NULL && !qw_report_failed(report), "%s: editor opens",
+          label);
+    qw_report_destroy(report);
+    if (edit == NULL) {
+        free(input);
+        if (raw != NULL) qw_pdf_close(raw);
+        qw_arena_destroy(arena);
+        return;
+    }
+    report = qw_report_create();
+    snapshot = get_text(edit, 0u, report);
+    check(snapshot != NULL && !qw_report_failed(report),
+          "%s: text snapshot", label);
+    qw_report_destroy(report);
+    if (snapshot != NULL) {
+        memset(&info, 0, sizeof(info));
+        qw_pdf_edit_text_snapshot_info(snapshot, &info);
+        layout = qw_pdf_edit_text_snapshot_layout(snapshot);
+        check(info.status == QW_PDF_EDIT_TEXT_STATUS_OK &&
+                  info.scope_count == 2u && info.font_count == 1u &&
+                  info.source_count == 13u && info.glyph_count == 13u &&
+                  info.cluster_count == 13u,
+              "%s: two scopes, one Form font, 13 text records", label);
+        check(layout != NULL && check_layout_integrity(snapshot, raw, label),
+              "%s: layout/source/native mapping integrity", label);
+        check(layout_logical_text(layout, text, sizeof(text), 0) &&
+                  strcmp(text, "FormInherited") == 0,
+              "%s: logical text from inherited Form is FormInherited", label);
+        memset(&root_map, 0, sizeof(root_map));
+        memset(&form_map, 0, sizeof(form_map));
+        check(qw_pdf_edit_text_scope_map(snapshot, 0u, &root_map) ==
+                      QW_STATUS_OK &&
+                  root_map.kind == QW_PDF_LAYOUT_SCOPE_PAGE_CONTENT &&
+                  root_map.page_object == 3 &&
+                  root_map.contents_object == 7 &&
+                  root_map.resources_object == 4 &&
+                  !root_map.resources_direct && !root_map.resources_inherited &&
+                  root_map.resources_known && root_map.content_mapped,
+              "%s: page root uses own indirect resources object 4", label);
+        check(qw_pdf_edit_text_scope_map(snapshot, 1u, &form_map) ==
+                      QW_STATUS_OK &&
+                  form_map.kind == QW_PDF_LAYOUT_SCOPE_FORM_XOBJECT &&
+                  form_map.parent_scope == 0u && form_map.depth == 1u &&
+                  form_map.form_object == 5 && form_map.form_name != NULL &&
+                  strcmp(form_map.form_name, "Fm0") == 0 &&
+                  form_map.resources_object == 4 &&
+                  !form_map.resources_direct &&
+                  form_map.resources_inherited && form_map.resources_known &&
+                  form_map.content_mapped && form_map.resources_reason == NULL &&
+                  form_map.form_matrix_present == 0,
+              "%s: Form scope 1 has no own Resources and reports inherited "
+              "page resources object 4", label);
+        memset(&font, 0, sizeof(font));
+        check(qw_pdf_edit_text_font_map(snapshot, 0u, &font) == QW_STATUS_OK &&
+                  font.resolved && font.unresolved_reason == NULL &&
+                  font.scope_index == 1u && font.resources_object == 4 &&
+                  !font.resources_direct && font.resources_inherited &&
+                  font.font_dict_object == 6 &&
+                  font.font_dict_base_font != NULL &&
+                  strcmp(font.font_dict_base_font, "Helvetica") == 0 &&
+                  font.descendant_object == 0 && font.tounicode_object == 0 &&
+                  font.font_descriptor_object == 0 &&
+                  font.font_file_object == 0 && font.font_file_reason != NULL,
+              "%s: Form /F1 resolves via scope 1 inherited resources -> "
+              "Helvetica object 6", label);
+        source = qw_pdf_layout_source(layout, 0u);
+        check(source != NULL && source->scope == 1u &&
+                  qw_pdf_edit_text_locate(snapshot, 1u, source->offset, &loc,
+                                          NULL) == QW_STATUS_OK &&
+                  loc.is_data && loc.stream_object == 5 &&
+                  loc.contents_object == 0 && loc.stream_size == 44u,
+              "%s: Form source locates in Form stream object 5", label);
+        qw_pdf_edit_text_snapshot_release(snapshot);
+    }
+    qw_pdf_edit_close(edit);
+    free(input);
+    if (raw != NULL) qw_pdf_close(raw);
+    qw_arena_destroy(arena);
+}
+
+/* Review-fix regression (P1): nested Form Fm1 has no /Resources, its parent
+ * Fm0 owns resources object 6 with /F1 -> Courier object 11, while the page
+ * has /F1 -> Helvetica object 10. Scope 2 must inherit Fm0's resource
+ * dictionary (not the page's or a global name fallback), map font 1 to
+ * Courier object 11 with scope_index=2/resources_inherited=1, and Fm0's own
+ * scope 1 must use its own resources object 6. */
+static void test_form_inherited_resources_nested(void) {
+    const char *label = "form-inherited-nested";
+    uint8_t *input = NULL;
+    size_t input_size = 0u;
+    QwReport *report;
+    QwPdfEdit *edit;
+    QwPdfEditTextSnapshot *snapshot;
+    QwPdfEditTextInfo info;
+    QwPdfEditTextScopeMap scope0_map;
+    QwPdfEditTextScopeMap scope1_map;
+    QwPdfEditTextScopeMap scope2_map;
+    QwPdfEditTextFontMap font0;
+    QwPdfEditTextFontMap font1;
+    QwPdfEditTextLocation loc;
+    const QwPdfLayoutSnapshot *layout;
+    const QwPdfLayoutSourceChar *source;
+    QwArena *arena;
+    QwPdfDocument *raw;
+    char text[128];
+
+    check(read_file(
+              QW_PDF_EDIT_TEXT_FIXTURE_DIR
+              "/form-nested-inherited-resources.pdf",
+              &input, &input_size),
+          "%s: read self-authored nested inherited-Form fixture", label);
+    if (input == NULL) return;
+    arena = qw_arena_create(65536);
+    raw = raw_open(input, input_size, arena);
+    report = qw_report_create();
+    edit = open_editor(input, input_size, report);
+    check(edit != NULL && !qw_report_failed(report), "%s: editor opens",
+          label);
+    qw_report_destroy(report);
+    if (edit == NULL) {
+        free(input);
+        if (raw != NULL) qw_pdf_close(raw);
+        qw_arena_destroy(arena);
+        return;
+    }
+    report = qw_report_create();
+    snapshot = get_text(edit, 0u, report);
+    check(snapshot != NULL && !qw_report_failed(report),
+          "%s: text snapshot", label);
+    qw_report_destroy(report);
+    if (snapshot != NULL) {
+        memset(&info, 0, sizeof(info));
+        qw_pdf_edit_text_snapshot_info(snapshot, &info);
+        layout = qw_pdf_edit_text_snapshot_layout(snapshot);
+        check(info.status == QW_PDF_EDIT_TEXT_STATUS_OK &&
+                  info.scope_count == 3u && info.font_count == 2u &&
+                  info.source_count == 10u && info.glyph_count == 10u &&
+                  info.cluster_count == 10u,
+              "%s: three scopes, two fonts, 10 text records", label);
+        check(layout != NULL && check_layout_integrity(snapshot, raw, label),
+              "%s: nested layout/source/native mapping integrity", label);
+        check(layout_logical_text(layout, text, sizeof(text), 0) &&
+                  strcmp(text, "PageNested") == 0,
+              "%s: page + nested Form text are preserved", label);
+        memset(&scope0_map, 0, sizeof(scope0_map));
+        memset(&scope1_map, 0, sizeof(scope1_map));
+        memset(&scope2_map, 0, sizeof(scope2_map));
+        check(qw_pdf_edit_text_scope_map(snapshot, 0u, &scope0_map) ==
+                      QW_STATUS_OK &&
+                  scope0_map.resources_object == 4 &&
+                  !scope0_map.resources_inherited &&
+                  !scope0_map.resources_direct && scope0_map.resources_known,
+              "%s: page scope owns resources object 4", label);
+        check(qw_pdf_edit_text_scope_map(snapshot, 1u, &scope1_map) ==
+                      QW_STATUS_OK &&
+                  scope1_map.kind == QW_PDF_LAYOUT_SCOPE_FORM_XOBJECT &&
+                  scope1_map.parent_scope == 0u && scope1_map.depth == 1u &&
+                  scope1_map.form_object == 5 && scope1_map.form_name != NULL &&
+                  strcmp(scope1_map.form_name, "Fm0") == 0 &&
+                  scope1_map.resources_object == 6 &&
+                  !scope1_map.resources_direct &&
+                  !scope1_map.resources_inherited &&
+                  scope1_map.resources_known && scope1_map.content_mapped &&
+                  scope1_map.resources_reason == NULL,
+              "%s: Fm0 scope 1 uses its own resources object 6", label);
+        check(qw_pdf_edit_text_scope_map(snapshot, 2u, &scope2_map) ==
+                      QW_STATUS_OK &&
+                  scope2_map.kind == QW_PDF_LAYOUT_SCOPE_FORM_XOBJECT &&
+                  scope2_map.parent_scope == 1u && scope2_map.depth == 2u &&
+                  scope2_map.form_object == 7 && scope2_map.form_name != NULL &&
+                  strcmp(scope2_map.form_name, "Fm1") == 0 &&
+                  scope2_map.resources_object == 6 &&
+                  !scope2_map.resources_direct &&
+                  scope2_map.resources_inherited &&
+                  scope2_map.resources_known && scope2_map.content_mapped &&
+                  scope2_map.resources_reason == NULL,
+              "%s: Fm1 scope 2 has no own Resources and inherits Fm0's "
+              "resource dictionary object 6", label);
+        memset(&font0, 0, sizeof(font0));
+        memset(&font1, 0, sizeof(font1));
+        check(qw_pdf_edit_text_font_map(snapshot, 0u, &font0) ==
+                      QW_STATUS_OK &&
+                  font0.resolved && font0.scope_index == 0u &&
+                  font0.resources_object == 4 &&
+                  !font0.resources_direct && !font0.resources_inherited &&
+                  font0.font_dict_object == 10 &&
+                  font0.font_dict_base_font != NULL &&
+                  strcmp(font0.font_dict_base_font, "Helvetica") == 0,
+              "%s: page font 0 maps to Helvetica object 10 via scope 0", label);
+        check(qw_pdf_edit_text_font_map(snapshot, 1u, &font1) ==
+                      QW_STATUS_OK &&
+                  font1.resolved && font1.unresolved_reason == NULL &&
+                  font1.scope_index == 2u && font1.resources_object == 6 &&
+                  !font1.resources_direct && font1.resources_inherited &&
+                  font1.font_dict_object == 11 &&
+                  font1.font_dict_base_font != NULL &&
+                  strcmp(font1.font_dict_base_font, "Courier") == 0 &&
+                  font1.font_descriptor_object == 0 &&
+                  font1.font_file_object == 0 &&
+                  font1.font_file_reason != NULL,
+              "%s: nested Fm1 font 1 maps via scope 2 inherited resources "
+              "object 6 -> Courier object 11 (not page Helvetica 10)", label);
+        check(qw_pdf_layout_font(layout, 0u) != NULL &&
+                  qw_pdf_layout_font(layout, 1u) != NULL,
+              "%s: layout exposes both page and nested Form fonts", label);
+        source = qw_pdf_layout_source(layout, 4u);
+        check(source != NULL && source->scope == 2u &&
+                  qw_pdf_edit_text_locate(snapshot, 2u, source->offset, &loc,
+                                          NULL) == QW_STATUS_OK &&
+                  loc.is_data && loc.stream_object == 7 &&
+                  loc.contents_object == 0 && loc.stream_size == 37u,
+              "%s: nested Form source maps to Fm1 stream object 7", label);
+        qw_pdf_edit_text_snapshot_release(snapshot);
+    }
+    qw_pdf_edit_close(edit);
+    free(input);
+    if (raw != NULL) qw_pdf_close(raw);
+    qw_arena_destroy(arena);
+}
+
 int main(void) {
     test_m2_text_and_image_edit();
     test_text_array_contents();
     test_form_and_inherited_resources();
+    test_form_inherited_resources_direct();
+    test_form_inherited_resources_nested();
     test_missing_empty_and_bad_args();
     test_complex_fallback_warning();
     test_w3c_independent();

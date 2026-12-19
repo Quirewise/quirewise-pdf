@@ -479,10 +479,22 @@ QW_API QwStatus qw_pdf_edit_text_locate(
  * ========================================================================
  *
  * All write operations below are copy-on-write and validate fully before
- * committing. A failed call leaves the document pages/objects, draw
- * enumeration, current revision, undo/redo history and any previously
- * returned text snapshot unchanged; no partial output is produced. A
- * successful call creates exactly one new history revision.
+ * committing. A failed call leaves every REACHABLE document page, resource,
+ * content stream, draw enumeration entry, current revision, undo/redo history
+ * state and previously returned text snapshot unchanged; no partial output is
+ * produced. A successful call creates exactly one new history revision.
+ *
+ * Deferred object registration (P3 fix): newly created copy-on-write objects
+ * are batched without touching the parsed document. The commit helper
+ * registers the batch only after the replacement page content has been
+ * decoded, post-edit revision state captured, history capacity reserved and
+ * enough object-table capacity reserved for the batch; that final reserve can
+ * fail before any registration/apply, while registration itself cannot fail.
+ * Therefore ordinary validation, format, image, resource-name, history and
+ * RGBA failures - and OOM failures during page building, content capture or
+ * history/capacity reservation - leave no new object-table entries, no page /
+ * history mutation and no partial output. D3B qw_pdf_edit_open_project()
+ * discards the whole replay editor on failure, so no editor is returned.
  *
  * Replace one draw
  * ----------------
@@ -496,12 +508,19 @@ QW_API QwStatus qw_pdf_edit_text_locate(
  * silently, no soft mask is synthesized and no JPEG is created: the new
  * image is an unfiltered 8-bit DeviceRGB XObject (three RGB bytes per pixel).
  * The target page/resources/XObject dict/content stream are cloned exactly
- * as for grayscale; ONLY the target draw is rebound (fresh same-length
- * resource name when possible, so text-source offsets and all non-image
- * content bytes stay fixed). The original image object and every unselected
- * draw/page remain intact. `out_change` may be NULL and otherwise has the
- * same meaning as for grayscale. This operation also works when the target
- * image was originally DeviceGray (the new image is DeviceRGB).
+ * as for grayscale; ONLY the target draw is rebound via a fresh resource
+ * name of exactly the original token's byte length (one-character names are
+ * supported from the 62-char A-Za-z0-9 set, and broader base62 candidates
+ * cover longer names), so text-source offsets and all non-image content
+ * bytes stay fixed. If no fresh same-length name exists (for example all
+ * candidates are already used, or the decoded token name is longer than 159
+ * characters), the operation fails BEFORE any mutation with RESOURCE_LIMIT /
+ * pdf/edit_resource_name_unavailable; it never falls back to a different-
+ * length name and never shifts content length or text offsets. The original
+ * image object and every unselected draw/page remain intact. `out_change`
+ * may be NULL and otherwise has the same meaning as for grayscale. This
+ * operation also works when the target image was originally DeviceGray (the
+ * new image is DeviceRGB).
  *
  * Delete one draw
  * ---------------
@@ -539,12 +558,16 @@ QW_API QwStatus qw_pdf_edit_text_locate(
  * each distinct affected resource token (name + token length) a fresh
  * same-length resource name is added to the cloned XObject dict, bound to the
  * one new image object, and every affected draw's `/Name Do` token is
- * rewritten to its fresh name. The old resource entries remain bound to the
- * old image object, so the old image bytes/object and any non-enumerated
- * users (for example Form XObjects) are preserved; no other draws/pages or
- * text bytes/offsets change. All affected pages commit atomically as one
- * history revision. `out_info` (optional) reports the old/new image objects,
- * affected draw/page counts and the resulting revision.
+ * rewritten to its fresh name. If any distinct affected token has no fresh
+ * same-length name (same rules as single replace), replace-all rejects
+ * before any mutation with RESOURCE_LIMIT /
+ * pdf/edit_resource_name_unavailable. The old resource entries remain bound
+ * to the old image object, so the old image bytes/object and any
+ * non-enumerated users (for example Form XObjects) are preserved; no other
+ * draws/pages or text bytes/offsets change. All affected pages commit
+ * atomically as one history revision. `out_info` (optional) reports the
+ * old/new image objects, affected draw/page counts and the resulting
+ * revision.
  *
  * Bounded linear history and revision semantics
  * ----------------------------------------------
@@ -583,6 +606,7 @@ QW_API QwStatus qw_pdf_edit_text_locate(
 #define QW_PDF_EDIT_RGBA_OVERFLOW_ERROR "pdf/edit_rgba_overflow"
 #define QW_PDF_EDIT_ALPHA_ERROR "pdf/edit_alpha_not_opaque"
 #define QW_PDF_EDIT_SIZE_ERROR "pdf/edit_size_mismatch"
+#define QW_PDF_EDIT_RESOURCE_NAME_ERROR "pdf/edit_resource_name_unavailable"
 
 /* Caller-owned opaque RGBA8 pixel block for replace/replace-all. Pixels are
  * top-down, tight rows, four bytes per pixel (R,G,B,A in memory order), and
@@ -682,6 +706,132 @@ QW_API QwStatus qw_pdf_edit_history_info(const QwPdfEdit *edit,
 QW_API QwStatus qw_pdf_edit_set_history_limit(QwPdfEdit *edit,
                                               size_t max_steps,
                                               QwReport *report);
+
+/* ========================================================================
+ * PDF-D3B: self-contained versioned edit project (base PDF + event journal)
+ * ========================================================================
+ *
+ * A project blob is a deterministic, entirely self-contained snapshot of an
+ * editor: the exact base PDF bytes supplied to qw_pdf_edit_open() plus the
+ * ordered journal of every successful history-affecting event (write
+ * operations, undo/redo and history-limit changes) and the resulting history/
+ * revision state. qw_pdf_edit_open_project() opens the base PDF afresh and
+ * replays that journal through the same D1/D2/D3A operations, so the restored
+ * editor has the exact current pixels/enumeration/sharing/text semantics AND
+ * the complete in-memory undo/redo stacks, current cursor, redo branch,
+ * history bound, drop/clear counters and monotonically assigned revision ids.
+ * It can immediately undo/redo, take a new branch (clearing redo, getting the
+ * next revision id), change the limit, save again, or write a PDF.
+ *
+ * Wire format version 1 (all integers little-endian, no padding):
+ *
+ *   80-byte header:
+ *     offset  size  field
+ *     0       8     magic bytes "QWPED3B\0" (QW_PDF_EDIT_PROJECT_MAGIC)
+ *     8       4     version (1)
+ *     12      4     endian marker 0x01020304
+ *     16      4     header size (80)
+ *     20      4     flags (0; must be zero)
+ *     24      8     total blob size in bytes
+ *     32      8     base PDF byte length
+ *     40      8     event count
+ *     48      8     payload size = total - header (base + journal + footer)
+ *     56      4     footer size (64)
+ *     60      4     ABI word bits (sizeof(void*) * 8; currently 64)
+ *     64      4     CRC-32 (IEEE, polynomial 0xEDB88320) of the whole blob
+ *                   with these four CRC bytes treated as zero
+ *     68      4     reserved (0)
+ *     72      8     reserved2 (0)
+ *   80-byte header is followed by:
+ *     base_pdf[base_size]        exact bytes; parsed with the caller limits
+ *     events[event_count]        each 32-byte event header + optional data:
+ *        +0   u32 type (1 grayscale, 2 replace, 3 delete, 4 replace-all,
+ *                  5 undo, 6 redo, 7 history-limit)
+ *        +4   u32 width (0 unless replace/replace-all)
+ *        +8   u32 height (0 unless replace/replace-all)
+ *        +12  u32 reserved (0)
+ *        +16  u64 draw instance id (0 for undo/redo/history-limit)
+ *        +24  u64 data_size: RGBA byte length for replace/replace-all
+ *                       (must equal width*height*4), new limit for history-limit
+ *                       (<= QW_PDF_EDIT_HISTORY_MAX_LIMIT), else 0
+ *        followed by data_size RGBA bytes for replace/replace-all.
+ *     footer[64]                 8 u64 fields in order: history_limit,
+ *        undo_depth, redo_depth, state_count, revision, next_revision,
+ *        dropped_state_count, cleared_redo_count. After replay these must
+ *        equal qw_pdf_edit_history_info() exactly (integrity/state check).
+ *
+ * Bounds: total_size must equal the supplied size and be <=
+ * QW_PDF_EDIT_PROJECT_MAX_SIZE; event_count <= QW_PDF_EDIT_PROJECT_MAX_EVENTS;
+ * all sizes/counts are checked for overflow and must consume the payload
+ * exactly. Magic/version/ABI mismatches, truncation, CRC corruption, tampered
+ * lengths or non-canonical event records fail before any editor is returned.
+ * Replay uses a private report; on any failure *out_edit is NULL and the
+ * caller's blob bytes are never modified. A base PDF or event that the same
+ * library cannot replay is rejected as corrupt/invalid event (never silently
+ * skipped).
+ *
+ * Ownership: qw_pdf_edit_save_project() overwrites/clears `out_project` on
+ * entry and replaces it with a newly allocated QwBuffer; on success the caller
+ * owns it and releases it with qw_buffer_free(); on failure it is empty (data
+ * NULL, size 0). save_project is const on the editor and deterministic: saving
+ * the same state twice, or saving a reopened project without edits, yields
+ * byte-identical blobs. qw_pdf_edit_open_project() copies everything it needs
+ * before returning (the caller may free/overwrite the blob immediately), does
+ * not modify the input bytes, and on failure leaves *out_edit NULL. `limits`
+ * may be NULL for defaults and is passed to the base PDF open. No external
+ * paths/files are referenced.
+ *
+ * Error codes: pdf/edit_invalid_argument (NULL args), pdf/edit_project_bad_magic,
+ * pdf/edit_project_unsupported_version, pdf/edit_project_unsupported_abi,
+ * pdf/edit_project_truncated (too short / declared sizes exceed available
+ * bytes), pdf/edit_project_corrupt (CRC/field/length/footer/state mismatch),
+ * pdf/edit_project_limit (RESOURCE_LIMIT for oversized blob/event data/count),
+ * pdf/edit_project_invalid_event (journal event cannot be replayed), plus
+ * internal/out_of_memory and ordinary PDF-open errors for an unusable base.
+ *
+ * D3B persists image draw edits and their full history only. It does not add
+ * text cluster editing or serialize an active sink/source; the base bytes are
+ * always the original open input and the journal is the exact successful
+ * event sequence (failed operations are not recorded).
+ */
+
+#define QW_PDF_EDIT_PROJECT_MAGIC "QWPED3B"
+#define QW_PDF_EDIT_PROJECT_VERSION 1u
+#define QW_PDF_EDIT_PROJECT_HEADER_SIZE 80u
+#define QW_PDF_EDIT_PROJECT_FOOTER_SIZE 64u
+#define QW_PDF_EDIT_PROJECT_EVENT_HEADER_SIZE 32u
+#define QW_PDF_EDIT_PROJECT_ENDIAN_MARKER 0x01020304u
+#define QW_PDF_EDIT_PROJECT_MAX_EVENTS 1000000u
+#define QW_PDF_EDIT_PROJECT_MAX_SIZE (1024u * 1024u * 1024u)
+#define QW_PDF_EDIT_PROJECT_ERROR_BAD_MAGIC "pdf/edit_project_bad_magic"
+#define QW_PDF_EDIT_PROJECT_ERROR_UNSUPPORTED_VERSION \
+    "pdf/edit_project_unsupported_version"
+#define QW_PDF_EDIT_PROJECT_ERROR_UNSUPPORTED_ABI \
+    "pdf/edit_project_unsupported_abi"
+#define QW_PDF_EDIT_PROJECT_ERROR_TRUNCATED "pdf/edit_project_truncated"
+#define QW_PDF_EDIT_PROJECT_ERROR_CORRUPT "pdf/edit_project_corrupt"
+#define QW_PDF_EDIT_PROJECT_ERROR_LIMIT "pdf/edit_project_limit"
+#define QW_PDF_EDIT_PROJECT_ERROR_INVALID_EVENT "pdf/edit_project_invalid_event"
+
+/*
+ * Serializes the editor's self-contained project blob into `out_project`.
+ * Deterministic, const on the editor; ownership/free and format are described
+ * above. On failure out_project is cleared and report receives a stable code.
+ */
+QW_API QwStatus qw_pdf_edit_save_project(const QwPdfEdit *edit,
+                                        QwBuffer *out_project,
+                                        QwReport *report);
+
+/*
+ * Opens a project blob as a fresh editor with full current state AND full
+ * in-memory undo/redo/revision history restored by exact journal replay.
+ * Input blob is borrowed only for the call and never mutated. On failure
+ * *out_edit is NULL. See the format and error-code description above.
+ */
+QW_API QwStatus qw_pdf_edit_open_project(const uint8_t *data, size_t size,
+                                        const QwLimits *limits,
+                                        QwReport *report,
+                                        QwPdfEdit **out_edit);
 
 #ifdef __cplusplus
 }

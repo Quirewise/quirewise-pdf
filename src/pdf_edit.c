@@ -54,6 +54,28 @@ typedef struct QwPePageReplacement {
     QwPdfObj *resources;
 } QwPePageReplacement;
 
+/* Successful history-affecting events are journaled so a saved project can
+ * replay the exact D3A semantics (including history bounds and redo branches)
+ * over the retained base PDF. Type values are part of the D3B wire format. */
+typedef enum QwPeEventType {
+    QW_PE_EVENT_GRAYSCALE = 1,
+    QW_PE_EVENT_REPLACE = 2,
+    QW_PE_EVENT_DELETE = 3,
+    QW_PE_EVENT_REPLACE_ALL = 4,
+    QW_PE_EVENT_UNDO = 5,
+    QW_PE_EVENT_REDO = 6,
+    QW_PE_EVENT_HISTORY_LIMIT = 7
+} QwPeEventType;
+
+typedef struct QwPeJournalEvent {
+    uint32_t type;
+    uint32_t width;
+    uint32_t height;
+    uint64_t instance_id;
+    uint64_t data_size; /* RGBA byte length, or history limit for type 7 */
+    uint8_t *data;      /* owned malloc RGBA bytes for replace/replace-all */
+} QwPeJournalEvent;
+
 struct QwPdfEdit {
     QwArena *arena;
     QwPdfDocument *document;
@@ -66,13 +88,35 @@ struct QwPdfEdit {
     size_t slot_capacity;
     int slots_initialized;
     QwPeHistory history;
+    uint8_t *base_pdf;
+    size_t base_size;
+    QwPeJournalEvent *events;
+    size_t event_count;
+    size_t event_capacity;
 };
+
+/* Objects created by one write operation while it is validated/built. They
+ * are registered in the parsed document only by the commit helper, after all
+ * fallible preparation (content capture + history capacity) succeeded. */
+typedef struct QwPeObjectBatch {
+    QwPdfObj **objects;
+    size_t count;
+    size_t capacity;
+} QwPeObjectBatch;
 
 static QwStatus qw_pe_history_init(QwPdfEdit *edit, QwReport *report);
 static void qw_pe_history_destroy(QwPdfEdit *edit);
+static void qw_pe_journal_destroy(QwPdfEdit *edit);
+static void qw_pe_batch_init(QwPeObjectBatch *batch);
+static void qw_pe_batch_free(QwPeObjectBatch *batch);
+static QwStatus qw_pe_batch_add(QwPeObjectBatch *batch, QwPdfObj *object,
+                                 QwReport *report);
+static QwStatus qw_pe_reserve_object_capacity(QwPdfEdit *edit,
+                                               size_t additional,
+                                               QwReport *report);
 static QwStatus qw_pe_commit_page_replacements(
     QwPdfEdit *edit, const QwPePageReplacement *replacements,
-    size_t replacement_count, QwReport *report);
+    size_t replacement_count, QwPeObjectBatch *batch, QwReport *report);
 
 /* --------------------------------------------------------- diagnostics ---- */
 
@@ -82,6 +126,111 @@ static QwStatus qw_pe_fail(QwReport *report, QwStatus status, const char *code,
         qw_report_add_error(report, status, code, message);
     }
     return status;
+}
+
+static void qw_pe_batch_init(QwPeObjectBatch *batch) {
+    if (batch != NULL) {
+        memset(batch, 0, sizeof(*batch));
+    }
+}
+
+static void qw_pe_batch_free(QwPeObjectBatch *batch) {
+    if (batch != NULL) {
+        free(batch->objects);
+        memset(batch, 0, sizeof(*batch));
+    }
+}
+
+static QwStatus qw_pe_batch_add(QwPeObjectBatch *batch, QwPdfObj *object,
+                                 QwReport *report) {
+    if (batch == NULL || object == NULL) {
+        return qw_pe_fail(report, QW_STATUS_ERR_INTERNAL,
+                          "pdf/edit_invalid_argument",
+                          "cannot batch a missing new PDF object");
+    }
+    if (batch->count == batch->capacity) {
+        size_t capacity = batch->capacity != 0u ? batch->capacity * 2u : 8u;
+        QwPdfObj **grown = (QwPdfObj **)realloc(
+            batch->objects, capacity * sizeof(QwPdfObj *));
+        if (grown == NULL) {
+            return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                              "internal/out_of_memory",
+                              "cannot grow the new-object batch");
+        }
+        batch->objects = grown;
+        batch->capacity = capacity;
+    }
+    batch->objects[batch->count++] = object;
+    return QW_STATUS_OK;
+}
+
+/* ------------------------------------------------------ project journal --- */
+
+static void qw_pe_journal_destroy(QwPdfEdit *edit) {
+    size_t index;
+    if (edit == NULL) {
+        return;
+    }
+    if (edit->events != NULL) {
+        for (index = 0u; index < edit->event_count; index++) {
+            free(edit->events[index].data);
+        }
+        free(edit->events);
+    }
+    edit->events = NULL;
+    edit->event_count = 0u;
+    edit->event_capacity = 0u;
+    free(edit->base_pdf);
+    edit->base_pdf = NULL;
+    edit->base_size = 0u;
+}
+
+static QwStatus qw_pe_journal_reserve(QwPdfEdit *edit, size_t needed,
+                                      QwReport *report) {
+    size_t capacity;
+    QwPeJournalEvent *grown;
+    if (needed > QW_PDF_EDIT_PROJECT_MAX_EVENTS) {
+        return qw_pe_fail(report, QW_STATUS_ERR_RESOURCE_LIMIT,
+                          QW_PDF_EDIT_PROJECT_ERROR_LIMIT,
+                          "edit journal exceeds the maximum event count");
+    }
+    if (needed <= edit->event_capacity) {
+        return QW_STATUS_OK;
+    }
+    capacity = edit->event_capacity != 0u ? edit->event_capacity : 8u;
+    while (capacity < needed) {
+        capacity *= 2u;
+    }
+    grown = (QwPeJournalEvent *)realloc(
+        edit->events, capacity * sizeof(QwPeJournalEvent));
+    if (grown == NULL) {
+        return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                          "internal/out_of_memory",
+                          "cannot grow the edit journal");
+    }
+    edit->events = grown;
+    edit->event_capacity = capacity;
+    return QW_STATUS_OK;
+}
+
+/* Appends an event after the caller reserved capacity; transfers `data`
+ * ownership and never fails. */
+static void qw_pe_journal_append_owned(QwPdfEdit *edit,
+                                       QwPeJournalEvent *event) {
+    edit->events[edit->event_count] = *event;
+    edit->event_count++;
+    memset(event, 0, sizeof(*event));
+}
+
+static void qw_pe_journal_append_simple(QwPdfEdit *edit, uint32_t type,
+                                        uint64_t instance_id,
+                                        uint64_t data_size) {
+    QwPeJournalEvent event;
+    memset(&event, 0, sizeof(event));
+    event.type = type;
+    event.instance_id = instance_id;
+    event.data_size = data_size;
+    qw_pe_journal_append_owned(edit, &event);
 }
 
 /* ------------------------------------------------------ object utilities --- */
@@ -137,6 +286,56 @@ static int qw_pe_register_object(QwPdfEdit *edit, QwPdfObj *object) {
     document->max_object_seen = number;
     object->object_number = (long long)number;
     object->generation = 0;
+    return QW_STATUS_OK;
+}
+
+/* Ensure the document's object table can hold `additional` new entries
+ * without another allocation. Called by the commit helper before it
+ * registers its batch, so registration itself cannot fail. */
+static QwStatus qw_pe_reserve_object_capacity(QwPdfEdit *edit,
+                                               size_t additional,
+                                               QwReport *report) {
+    QwPdfDocument *document;
+    size_t needed;
+    size_t capacity;
+    QwPdfObj **grown;
+    if (edit == NULL || additional == 0u) {
+        return QW_STATUS_OK;
+    }
+    document = edit->document;
+    if (additional >
+        (size_t)-1 - (size_t)document->max_object_seen - 1u) {
+        return qw_pe_fail(report, QW_STATUS_ERR_RESOURCE_LIMIT,
+                          "pdf/edit_write_failed",
+                          "object table capacity limit exceeded");
+    }
+    needed = document->max_object_seen + additional + 1u;
+    if (needed <= document->object_capacity) {
+        return QW_STATUS_OK;
+    }
+    capacity = document->object_capacity != 0u ? document->object_capacity
+                                               : 64u;
+    while (capacity < needed) {
+        capacity *= 2u;
+        if (capacity > 8000000u) {
+            return qw_pe_fail(report, QW_STATUS_ERR_RESOURCE_LIMIT,
+                              "pdf/edit_write_failed",
+                              "object table capacity limit exceeded");
+        }
+    }
+    grown = (QwPdfObj **)qw_arena_zalloc(
+        document->arena, capacity * sizeof(QwPdfObj *), sizeof(void *));
+    if (grown == NULL) {
+        return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                          "internal/out_of_memory",
+                          "cannot grow the document object table");
+    }
+    if (document->objects != NULL) {
+        memcpy(grown, document->objects,
+               document->object_capacity * sizeof(QwPdfObj *));
+    }
+    document->objects = grown;
+    document->object_capacity = capacity;
     return QW_STATUS_OK;
 }
 
@@ -1017,10 +1216,21 @@ QwStatus qw_pdf_edit_open(const uint8_t *data, size_t size,
     }
     edit->arena = arena;
     edit->document = document;
+    edit->base_pdf = (uint8_t *)malloc(size);
+    if (edit->base_pdf == NULL) {
+        qw_pdf_close(document);
+        qw_arena_destroy(arena);
+        return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                          "internal/out_of_memory",
+                          "cannot retain the base PDF for project save");
+    }
+    memcpy(edit->base_pdf, data, size);
+    edit->base_size = size;
     status = qw_pe_rebuild(edit, report);
     if (status != QW_STATUS_OK) {
         free(edit->draws);
         free(edit->slots);
+        qw_pe_journal_destroy(edit);
         qw_pdf_close(document);
         qw_arena_destroy(arena);
         return qw_pe_fail(report, status,
@@ -1034,6 +1244,7 @@ QwStatus qw_pdf_edit_open(const uint8_t *data, size_t size,
         free(edit->draws);
         free(edit->slots);
         qw_pe_history_destroy(edit);
+        qw_pe_journal_destroy(edit);
         qw_pdf_close(document);
         qw_arena_destroy(arena);
         return qw_pe_fail(report, status,
@@ -1053,6 +1264,7 @@ void qw_pdf_edit_close(QwPdfEdit *edit) {
     free(edit->draws);
     free(edit->slots);
     qw_pe_history_destroy(edit);
+    qw_pe_journal_destroy(edit);
     if (edit->document != NULL) {
         qw_pdf_close(edit->document);
     }
@@ -1276,54 +1488,49 @@ QwStatus qw_pdf_edit_read_pixels(const QwPdfEdit *edit, uint64_t instance_id,
 /* -------------------------------------------------------------- editing --- */
 
 /*
- * Choose a fresh resource name. When the original token was a plain regular
- * name we keep the replacement exactly as long as the token it replaces
- * (desired_length = token_size - 1), so image COW never shifts later content
- * bytes or text-source offsets. Extremely long names fall back to a short
- * unique ImEditN name.
+ * Choose a fresh resource name of EXACTLY desired_length decoded characters
+ * (so replaying the token as `/<name>` keeps the same byte length). Callers
+ * pass desired_length = token_size - 1; therefore image COW never shifts later
+ * content bytes or text-source offsets. There is deliberately no fallback to
+ * a different-length name: if no fresh same-length candidate exists (or the
+ * token is too long), the caller rejects the edit before any mutation with
+ * pdf/edit_resource_name_unavailable.
+ *
+ * Candidates are deterministic base-62 strings from the regular-character
+ * alphabet A-Za-z0-9: one-character names enumerate all 62 characters, short
+ * lengths enumerate the full space, and longer lengths enumerate up to
+ * 1,000,000 candidates while scanning the existing XObject dictionary.
  */
 static int qw_pe_choose_resource_name(const QwPdfDict *xobjects,
                                       size_t desired_length, char *out,
                                       size_t capacity) {
-    static const char digits[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-    size_t suffix;
-    if (desired_length >= 1u && desired_length <= 159u) {
-        for (suffix = 1u; suffix < 36u * 36u * 36u * 36u; suffix++) {
-            char candidate[192];
-            char encoded[64];
-            size_t n = 0u;
-            size_t value = suffix;
-            size_t i;
-            do {
-                encoded[n++] = digits[value % 36u];
-                value /= 36u;
-            } while (value != 0u && n < sizeof(encoded));
-            if (n + 1u > desired_length ||
-                desired_length + 1u > sizeof(candidate)) {
-                break; /* no more candidates can fit this length */
-            }
-            memset(candidate, '0', desired_length);
-            candidate[0] = 'Q';
-            for (i = 0u; i < n; i++) {
-                candidate[desired_length - 1u - i] = encoded[i];
-            }
-            candidate[desired_length] = '\0';
-            if (qw_pe_dict_find(xobjects, candidate) < 0) {
-                if (desired_length + 1u > capacity) {
-                    return 0;
-                }
-                strcpy(out, candidate);
-                return 1;
-            }
-        }
+    static const char alphabet[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    size_t candidate_count = 1u;
+    size_t i;
+    size_t n;
+    char candidate[192];
+    if (xobjects == NULL || out == NULL || desired_length < 1u ||
+        desired_length > 159u || desired_length + 1u > capacity ||
+        desired_length + 1u > sizeof(candidate)) {
+        return 0;
     }
-    for (suffix = 1u; suffix < 100000u; suffix++) {
-        char candidate[48];
-        snprintf(candidate, sizeof(candidate), "ImEdit%zu", suffix);
+    for (i = 0u; i < desired_length; i++) {
+        if (candidate_count > 1000000u / 62u) {
+            candidate_count = 1000000u;
+            break;
+        }
+        candidate_count *= 62u;
+    }
+    for (n = 0u; n < candidate_count; n++) {
+        size_t value = n;
+        size_t position;
+        for (position = desired_length; position > 0u; position--) {
+            candidate[position - 1u] = alphabet[value % 62u];
+            value /= 62u;
+        }
+        candidate[desired_length] = '\0';
         if (qw_pe_dict_find(xobjects, candidate) < 0) {
-            if (strlen(candidate) + 1u > capacity) {
-                return 0;
-            }
             strcpy(out, candidate);
             return 1;
         }
@@ -1555,7 +1762,7 @@ static void qw_pe_history_push_prepared(QwPdfEdit *edit, QwPeRevision *post,
 
 static QwStatus qw_pe_commit_page_replacements(
     QwPdfEdit *edit, const QwPePageReplacement *replacements,
-    size_t replacement_count, QwReport *report) {
+    size_t replacement_count, QwPeObjectBatch *batch, QwReport *report) {
     QwPePreparedPage *prepared = NULL;
     QwPeRevision post;
     QwStatus status = QW_STATUS_OK;
@@ -1641,6 +1848,36 @@ static QwStatus qw_pe_commit_page_replacements(
         free(prepared);
         return qw_pe_fail(report, status, "internal/out_of_memory",
                           "cannot grow the revision history");
+    }
+    if (batch != NULL && batch->count != 0u) {
+        size_t object_index;
+        status = qw_pe_reserve_object_capacity(edit, batch->count, report);
+        if (status != QW_STATUS_OK) {
+            qw_pe_revision_clear(&post);
+            for (index = 0u; index < replacement_count; index++) {
+                qw_buffer_free(&prepared[index].content);
+            }
+            free(prepared);
+            return status;
+        }
+        for (object_index = 0u; object_index < batch->count; object_index++) {
+            int registered =
+                qw_pe_register_object(edit, batch->objects[object_index]);
+            if (registered != QW_STATUS_OK) {
+                /* Capacity was reserved, so this should be unreachable. */
+                qw_pe_revision_clear(&post);
+                for (index = 0u; index < replacement_count; index++) {
+                    qw_buffer_free(&prepared[index].content);
+                }
+                free(prepared);
+                return qw_pe_fail(
+                    report, (QwStatus)registered,
+                    registered == QW_STATUS_ERR_OUT_OF_MEMORY
+                        ? "internal/out_of_memory"
+                        : "pdf/edit_write_failed",
+                    "cannot register a committed new PDF object");
+            }
+        }
     }
     /* Commit: no allocation or external call can fail from here on. */
     for (index = 0u; index < replacement_count; index++) {
@@ -1766,6 +2003,7 @@ static QwStatus qw_pe_cow_replace_one_draw(
     size_t new_content_size;
     QwPdfEditChange change;
     QwPePageReplacement replacement;
+    QwPeObjectBatch batch;
     QwStatus status;
 
     memset(&change, 0, sizeof(change));
@@ -1837,8 +2075,9 @@ static QwStatus qw_pe_cow_replace_one_draw(
                                     new_name, sizeof(new_name))) {
         qw_buffer_free(&decoded_stream);
         return qw_pe_fail(report, QW_STATUS_ERR_RESOURCE_LIMIT,
-                          "pdf/edit_content_unsupported",
-                          "cannot allocate a fresh XObject resource name");
+                          QW_PDF_EDIT_RESOURCE_NAME_ERROR,
+                          "no fresh same-length XObject resource name is "
+                          "available for this image token");
     }
 
     new_image = qw_pe_new_image_stream(edit, draw->width, draw->height,
@@ -1954,33 +2193,31 @@ static QwStatus qw_pe_cow_replace_one_draw(
                           "internal/out_of_memory",
                           "cannot clone the edited page dictionary");
     }
-    /* Register in dependency-safe order; failures here leave the live page
-     * untouched (only unreachable arena objects may remain). */
-    if ((status = (QwStatus)qw_pe_register_object(edit, new_image)) !=
+    /* Batch new objects; the commit helper registers them only after all
+     * fallible preparation (content capture + history capacity) succeeds. */
+    qw_pe_batch_init(&batch);
+    if ((status = qw_pe_batch_add(&batch, new_image, report)) != QW_STATUS_OK ||
+        (status = qw_pe_batch_add(&batch, new_xobjects, report)) !=
             QW_STATUS_OK ||
-        (status = (QwStatus)qw_pe_register_object(edit, new_xobjects)) !=
+        (status = qw_pe_batch_add(&batch, new_resources, report)) !=
             QW_STATUS_OK ||
-        (status = (QwStatus)qw_pe_register_object(edit, new_resources)) !=
-            QW_STATUS_OK ||
-        (status = (QwStatus)qw_pe_register_object(edit, new_content_stream)) !=
+        (status = qw_pe_batch_add(&batch, new_content_stream, report)) !=
             QW_STATUS_OK ||
         (original_contents->kind == QW_PDF_ARRAY &&
-         (status = (QwStatus)qw_pe_register_object(edit, new_contents)) !=
+         (status = qw_pe_batch_add(&batch, new_contents, report)) !=
              QW_STATUS_OK) ||
-        (status = (QwStatus)qw_pe_register_object(edit, new_page)) !=
-            QW_STATUS_OK) {
-        return qw_pe_fail(report, status,
-                          status == QW_STATUS_ERR_OUT_OF_MEMORY
-                              ? "internal/out_of_memory"
-                              : "pdf/edit_write_failed",
-                          "cannot register the edited objects");
+        (status = qw_pe_batch_add(&batch, new_page, report)) != QW_STATUS_OK) {
+        qw_pe_batch_free(&batch);
+        return status;
     }
 
     memset(&replacement, 0, sizeof(replacement));
     replacement.page_index = draw->page_index;
     replacement.dict = new_page;
     replacement.resources = new_resources;
-    status = qw_pe_commit_page_replacements(edit, &replacement, 1u, report);
+    status = qw_pe_commit_page_replacements(edit, &replacement, 1u, &batch,
+                                            report);
+    qw_pe_batch_free(&batch);
     if (status != QW_STATUS_OK) {
         return status;
     }
@@ -2075,8 +2312,17 @@ QwStatus qw_pdf_edit_grayscale(QwPdfEdit *edit, uint64_t instance_id,
     } else {
         memcpy(gray_pixels, pixels, pixel_size);
     }
-    return qw_pe_cow_replace_one_draw(edit, &draw, gray_pixels, pixel_size,
-                                      draw.components, out_change, report);
+    status = qw_pe_journal_reserve(edit, edit->event_count + 1u, report);
+    if (status != QW_STATUS_OK) {
+        return status;
+    }
+    status = qw_pe_cow_replace_one_draw(edit, &draw, gray_pixels, pixel_size,
+                                        draw.components, out_change, report);
+    if (status == QW_STATUS_OK) {
+        qw_pe_journal_append_simple(edit, QW_PE_EVENT_GRAYSCALE, instance_id,
+                                    0u);
+    }
+    return status;
 }
 
 /* Validate an opaque RGBA8 input block's shape/overflow/byte length without
@@ -2228,8 +2474,35 @@ QwStatus qw_pdf_edit_replace_draw_rgba8(QwPdfEdit *edit,
     if (status != QW_STATUS_OK) {
         return status;
     }
-    return qw_pe_cow_replace_one_draw(edit, &draw, rgb, rgb_size, 3,
-                                      out_change, report);
+    {
+        QwPeJournalEvent event;
+        memset(&event, 0, sizeof(event));
+        event.type = QW_PE_EVENT_REPLACE;
+        event.width = rgba->width;
+        event.height = rgba->height;
+        event.instance_id = instance_id;
+        event.data_size = (uint64_t)rgba->size;
+        event.data = (uint8_t *)malloc(rgba->size);
+        if (event.data == NULL) {
+            return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                              "internal/out_of_memory",
+                              "cannot retain RGBA bytes for the edit journal");
+        }
+        memcpy(event.data, rgba->pixels, rgba->size);
+        status = qw_pe_journal_reserve(edit, edit->event_count + 1u, report);
+        if (status != QW_STATUS_OK) {
+            free(event.data);
+            return status;
+        }
+        status = qw_pe_cow_replace_one_draw(edit, &draw, rgb, rgb_size, 3,
+                                            out_change, report);
+        if (status == QW_STATUS_OK) {
+            qw_pe_journal_append_owned(edit, &event);
+        } else {
+            free(event.data);
+        }
+        return status;
+    }
 }
 
 /* ------------------------------------------------ delete / replace-all --- */
@@ -2389,6 +2662,7 @@ QwStatus qw_pdf_edit_delete_draw(QwPdfEdit *edit, uint64_t instance_id,
     QwPdfObj *new_page;
     QwPdfEditChange change;
     QwPePageReplacement replacement;
+    QwPeObjectBatch batch;
     QwStatus status;
 
     memset(&decoded, 0, sizeof(decoded));
@@ -2568,31 +2842,36 @@ QwStatus qw_pdf_edit_delete_draw(QwPdfEdit *edit, uint64_t instance_id,
                           "internal/out_of_memory",
                           "cannot clone the deleted-draw page/resources");
     }
-    if ((status = (QwStatus)qw_pe_register_object(edit, new_xobjects)) !=
+    qw_pe_batch_init(&batch);
+    if ((status = qw_pe_batch_add(&batch, new_xobjects, report)) !=
             QW_STATUS_OK ||
-        (status = (QwStatus)qw_pe_register_object(edit, new_resources)) !=
+        (status = qw_pe_batch_add(&batch, new_resources, report)) !=
             QW_STATUS_OK ||
-        (status = (QwStatus)qw_pe_register_object(edit, new_content_stream)) !=
+        (status = qw_pe_batch_add(&batch, new_content_stream, report)) !=
             QW_STATUS_OK ||
         (original_contents->kind == QW_PDF_ARRAY &&
-         (status = (QwStatus)qw_pe_register_object(edit, new_contents)) !=
+         (status = qw_pe_batch_add(&batch, new_contents, report)) !=
              QW_STATUS_OK) ||
-        (status = (QwStatus)qw_pe_register_object(edit, new_page)) !=
-            QW_STATUS_OK) {
-        return qw_pe_fail(report, status,
-                          status == QW_STATUS_ERR_OUT_OF_MEMORY
-                              ? "internal/out_of_memory"
-                              : "pdf/edit_write_failed",
-                          "cannot register the deleted-draw objects");
+        (status = qw_pe_batch_add(&batch, new_page, report)) != QW_STATUS_OK) {
+        qw_pe_batch_free(&batch);
+        return status;
     }
     memset(&replacement, 0, sizeof(replacement));
     replacement.page_index = draw.page_index;
     replacement.dict = new_page;
     replacement.resources = new_resources;
-    status = qw_pe_commit_page_replacements(edit, &replacement, 1u, report);
+    status = qw_pe_journal_reserve(edit, edit->event_count + 1u, report);
+    if (status != QW_STATUS_OK) {
+        qw_pe_batch_free(&batch);
+        return status;
+    }
+    status = qw_pe_commit_page_replacements(edit, &replacement, 1u, &batch,
+                                            report);
+    qw_pe_batch_free(&batch);
     if (status != QW_STATUS_OK) {
         return status;
     }
+    qw_pe_journal_append_simple(edit, QW_PE_EVENT_DELETE, instance_id, 0u);
     change.instance_id = instance_id;
     change.new_image_object = 0;
     change.new_resource_name[0] = '\0';
@@ -2624,7 +2903,8 @@ typedef struct QwPeNameRebind {
 static QwStatus qw_pe_replace_all_build_page(
     QwPdfEdit *edit, size_t page_index, const size_t *affected,
     size_t affected_count, QwPdfObj *new_image,
-    QwPePageReplacement *out_replacement, QwReport *report) {
+    QwPePageReplacement *out_replacement, QwPeObjectBatch *batch,
+    QwReport *report) {
     QwPdfDocument *document = edit->document;
     QwPdfPage *page = &document->pages[page_index];
     QwPdfObj *resources = qw_pdf_resolve(document, page->resources);
@@ -2778,12 +3058,11 @@ static QwStatus qw_pe_replace_all_build_page(
             if (!qw_pe_choose_resource_name(&new_xobjects->value.dict,
                                             token_size > 1u ? token_size - 1u
                                                             : 0u,
-                                            fresh, sizeof(fresh)) ||
-                strlen(fresh) + 1u != token_size) {
+                                            fresh, sizeof(fresh))) {
                 status = QW_STATUS_ERR_RESOURCE_LIMIT;
-                fail_code = "pdf/edit_content_unsupported";
-                fail_message = "cannot allocate a same-length fresh resource "
-                               "name for replace-all";
+                fail_code = QW_PDF_EDIT_RESOURCE_NAME_ERROR;
+                fail_message = "no fresh same-length resource name is "
+                               "available for an affected image token";
                 goto cleanup;
             }
             if (qw_pe_dict_set(edit, &new_xobjects->value.dict, fresh,
@@ -2876,40 +3155,41 @@ static QwStatus qw_pe_replace_all_build_page(
         fail_message = "cannot install the cloned replace-all content";
         goto cleanup;
     }
-    /* Register all new page-level objects after they are fully built. */
+    /* Batch all new page-level objects; the caller commits/registers them
+     * only after every affected page has been built and pre-commit state has
+     * been retained successfully. */
     for (ci = 0u; ci < stream_count; ci++) {
         if (new_streams[ci] == NULL) {
             continue;
         }
-        status = (QwStatus)qw_pe_register_object(edit, new_streams[ci]);
+        status = qw_pe_batch_add(batch, new_streams[ci], NULL);
         if (status != QW_STATUS_OK) {
             fail_code = status == QW_STATUS_ERR_OUT_OF_MEMORY
                             ? "internal/out_of_memory"
                             : "pdf/edit_write_failed";
-            fail_message = "cannot register an affected content stream";
+            fail_message = "cannot batch an affected content stream";
             goto cleanup;
         }
     }
     if (original_contents->kind == QW_PDF_ARRAY) {
-        status = (QwStatus)qw_pe_register_object(edit, new_contents);
+        status = qw_pe_batch_add(batch, new_contents, NULL);
         if (status != QW_STATUS_OK) {
             fail_code = status == QW_STATUS_ERR_OUT_OF_MEMORY
                             ? "internal/out_of_memory"
                             : "pdf/edit_write_failed";
-            fail_message = "cannot register the affected content array";
+            fail_message = "cannot batch the affected content array";
             goto cleanup;
         }
     }
-    if ((status = (QwStatus)qw_pe_register_object(edit, new_xobjects)) !=
+    if ((status = qw_pe_batch_add(batch, new_xobjects, NULL)) !=
             QW_STATUS_OK ||
-        (status = (QwStatus)qw_pe_register_object(edit, new_resources)) !=
+        (status = qw_pe_batch_add(batch, new_resources, NULL)) !=
             QW_STATUS_OK ||
-        (status = (QwStatus)qw_pe_register_object(edit, new_page)) !=
-            QW_STATUS_OK) {
+        (status = qw_pe_batch_add(batch, new_page, NULL)) != QW_STATUS_OK) {
         fail_code = status == QW_STATUS_ERR_OUT_OF_MEMORY
                         ? "internal/out_of_memory"
                         : "pdf/edit_write_failed";
-        fail_message = "cannot register the replace-all page objects";
+        fail_message = "cannot batch the replace-all page objects";
         goto cleanup;
     }
     out_replacement->page_index = page_index;
@@ -2950,6 +3230,7 @@ QwStatus qw_pdf_edit_replace_all_rgba8(
     QwPdfObj *new_image = NULL;
     QwPePageReplacement *replacements = NULL;
     size_t replacement_count = 0u;
+    QwPeObjectBatch batch;
     QwStatus status;
 
     if (edit == NULL) {
@@ -3058,21 +3339,17 @@ QwStatus qw_pdf_edit_replace_all_rgba8(
                           "internal/out_of_memory",
                           "cannot allocate the shared replacement image");
     }
-    {
-        QwStatus reg = (QwStatus)qw_pe_register_object(edit, new_image);
-        if (reg != QW_STATUS_OK) {
-            free(affected);
-            return qw_pe_fail(report, reg,
-                              reg == QW_STATUS_ERR_OUT_OF_MEMORY
-                                  ? "internal/out_of_memory"
-                                  : "pdf/edit_write_failed",
-                              "cannot register the shared replacement image");
-        }
+    qw_pe_batch_init(&batch);
+    status = qw_pe_batch_add(&batch, new_image, report);
+    if (status != QW_STATUS_OK) {
+        free(affected);
+        return status;
     }
     replacements = (QwPePageReplacement *)calloc(
         edit->draw_count != 0u ? edit->draw_count : 1u,
         sizeof(QwPePageReplacement));
     if (replacements == NULL) {
+        qw_pe_batch_free(&batch);
         free(affected);
         return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
                           "internal/out_of_memory",
@@ -3098,8 +3375,9 @@ QwStatus qw_pdf_edit_replace_all_rgba8(
                 QwPePageReplacement replacement;
                 status = qw_pe_replace_all_build_page(
                     edit, edit->draws[index].page_index, affected,
-                    affected_count, new_image, &replacement, report);
+                    affected_count, new_image, &replacement, &batch, report);
                 if (status != QW_STATUS_OK) {
+                    qw_pe_batch_free(&batch);
                     free(replacements);
                     free(affected);
                     return status;
@@ -3110,18 +3388,51 @@ QwStatus qw_pdf_edit_replace_all_rgba8(
         }
     }
     if (replacement_count == 0u) {
+        qw_pe_batch_free(&batch);
         free(replacements);
         free(affected);
         return qw_pe_fail(report, QW_STATUS_ERR_INTERNAL,
                           "pdf/edit_invalid_argument",
                           "no affected pages were planned");
     }
-    status = qw_pe_commit_page_replacements(edit, replacements,
-                                            replacement_count, report);
-    if (status != QW_STATUS_OK) {
-        free(replacements);
-        free(affected);
-        return status;
+    {
+        QwPeJournalEvent event;
+        memset(&event, 0, sizeof(event));
+        event.type = QW_PE_EVENT_REPLACE_ALL;
+        event.width = rgba->width;
+        event.height = rgba->height;
+        event.instance_id = instance_id;
+        event.data_size = (uint64_t)rgba->size;
+        event.data = (uint8_t *)malloc(rgba->size);
+        if (event.data == NULL) {
+            qw_pe_batch_free(&batch);
+            free(replacements);
+            free(affected);
+            return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                              "internal/out_of_memory",
+                              "cannot retain RGBA bytes for replace-all "
+                              "journal");
+        }
+        memcpy(event.data, rgba->pixels, rgba->size);
+        status = qw_pe_journal_reserve(edit, edit->event_count + 1u, report);
+        if (status != QW_STATUS_OK) {
+            free(event.data);
+            qw_pe_batch_free(&batch);
+            free(replacements);
+            free(affected);
+            return status;
+        }
+        status = qw_pe_commit_page_replacements(edit, replacements,
+                                                replacement_count, &batch,
+                                                report);
+        qw_pe_batch_free(&batch);
+        if (status != QW_STATUS_OK) {
+            free(event.data);
+            free(replacements);
+            free(affected);
+            return status;
+        }
+        qw_pe_journal_append_owned(edit, &event);
     }
     if (out_info != NULL) {
         memset(out_info, 0, sizeof(*out_info));
@@ -3167,6 +3478,7 @@ QwStatus qw_pdf_edit_history_info(const QwPdfEdit *edit,
 }
 
 QwStatus qw_pdf_edit_undo(QwPdfEdit *edit, QwReport *report) {
+    QwStatus status;
     if (edit == NULL) {
         return qw_pe_fail(report, QW_STATUS_ERR_INVALID_ARGUMENT,
                           "pdf/edit_invalid_argument", "edit must be non-NULL");
@@ -3176,11 +3488,20 @@ QwStatus qw_pdf_edit_undo(QwPdfEdit *edit, QwReport *report) {
                           QW_PDF_EDIT_HISTORY_EMPTY_ERROR,
                           "there is no earlier revision to undo");
     }
-    return qw_pe_apply_history_state(edit, edit->history.current - 1u,
-                                     report);
+    status = qw_pe_journal_reserve(edit, edit->event_count + 1u, report);
+    if (status != QW_STATUS_OK) {
+        return status;
+    }
+    status = qw_pe_apply_history_state(edit, edit->history.current - 1u,
+                                       report);
+    if (status == QW_STATUS_OK) {
+        qw_pe_journal_append_simple(edit, QW_PE_EVENT_UNDO, 0u, 0u);
+    }
+    return status;
 }
 
 QwStatus qw_pdf_edit_redo(QwPdfEdit *edit, QwReport *report) {
+    QwStatus status;
     if (edit == NULL) {
         return qw_pe_fail(report, QW_STATUS_ERR_INVALID_ARGUMENT,
                           "pdf/edit_invalid_argument", "edit must be non-NULL");
@@ -3190,14 +3511,23 @@ QwStatus qw_pdf_edit_redo(QwPdfEdit *edit, QwReport *report) {
                           QW_PDF_EDIT_HISTORY_EMPTY_ERROR,
                           "there is no later revision to redo");
     }
-    return qw_pe_apply_history_state(edit, edit->history.current + 1u,
-                                     report);
+    status = qw_pe_journal_reserve(edit, edit->event_count + 1u, report);
+    if (status != QW_STATUS_OK) {
+        return status;
+    }
+    status = qw_pe_apply_history_state(edit, edit->history.current + 1u,
+                                       report);
+    if (status == QW_STATUS_OK) {
+        qw_pe_journal_append_simple(edit, QW_PE_EVENT_REDO, 0u, 0u);
+    }
+    return status;
 }
 
 QwStatus qw_pdf_edit_set_history_limit(QwPdfEdit *edit, size_t max_steps,
                                        QwReport *report) {
     QwPeHistory *history;
     size_t removed = 0u;
+    QwStatus status;
     if (edit == NULL) {
         return qw_pe_fail(report, QW_STATUS_ERR_INVALID_ARGUMENT,
                           "pdf/edit_invalid_argument", "edit must be non-NULL");
@@ -3209,6 +3539,10 @@ QwStatus qw_pdf_edit_set_history_limit(QwPdfEdit *edit, size_t max_steps,
                  max_steps, (unsigned)QW_PDF_EDIT_HISTORY_MAX_LIMIT);
         return qw_pe_fail(report, QW_STATUS_ERR_RESOURCE_LIMIT,
                           QW_PDF_EDIT_HISTORY_LIMIT_ERROR, message);
+    }
+    status = qw_pe_journal_reserve(edit, edit->event_count + 1u, report);
+    if (status != QW_STATUS_OK) {
+        return status;
     }
     history = &edit->history;
     history->limit = max_steps;
@@ -3238,6 +3572,8 @@ QwStatus qw_pdf_edit_set_history_limit(QwPdfEdit *edit, size_t max_steps,
             "history limit was lowered; stored revision states were reclaimed",
             NULL);
     }
+    qw_pe_journal_append_simple(edit, QW_PE_EVENT_HISTORY_LIMIT, 0u,
+                                (uint64_t)max_steps);
     return QW_STATUS_OK;
 }
 
@@ -3257,6 +3593,587 @@ QwStatus qw_pdf_edit_write(const QwPdfEdit *edit, QwSink *sink,
         !qw_report_failed(report)) {
         qw_pe_fail(report, status, "pdf/edit_write_failed",
                    "the edited PDF could not be serialized to the sink");
+    }
+    return status;
+}
+
+/* ========================================================================
+ * PDF-D3B: self-contained versioned edit project (base PDF + journal)
+ * ======================================================================== */
+
+static uint32_t qw_pe_read_u32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static uint64_t qw_pe_read_u64(const uint8_t *p) {
+    return (uint64_t)qw_pe_read_u32(p) |
+           ((uint64_t)qw_pe_read_u32(p + 4) << 32);
+}
+
+static void qw_pe_write_u32(uint8_t *p, uint32_t value) {
+    p[0] = (uint8_t)(value & 0xffu);
+    p[1] = (uint8_t)((value >> 8) & 0xffu);
+    p[2] = (uint8_t)((value >> 16) & 0xffu);
+    p[3] = (uint8_t)((value >> 24) & 0xffu);
+}
+
+static void qw_pe_write_u64(uint8_t *p, uint64_t value) {
+    qw_pe_write_u32(p, (uint32_t)(value & 0xffffffffu));
+    qw_pe_write_u32(p + 4, (uint32_t)(value >> 32));
+}
+
+static uint32_t qw_pe_crc32_update(uint32_t crc, const uint8_t *data,
+                                   size_t size) {
+    size_t index;
+    for (index = 0u; index < size; index++) {
+        unsigned bit;
+        crc ^= data[index];
+        for (bit = 0u; bit < 8u; bit++) {
+            crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+        }
+    }
+    return crc;
+}
+
+/* IEEE CRC-32 over the whole blob with the four CRC field bytes at offset 64
+ * treated as zero. The caller guarantees size >= 80. */
+static uint32_t qw_pe_project_crc(const uint8_t *data, size_t size) {
+    static const uint8_t zeros[4] = {0u, 0u, 0u, 0u};
+    uint32_t crc = 0xffffffffu;
+    crc = qw_pe_crc32_update(crc, data, 64u);
+    crc = qw_pe_crc32_update(crc, zeros, sizeof(zeros));
+    crc = qw_pe_crc32_update(crc, data + 68u, size - 68u);
+    return ~crc;
+}
+
+static int qw_pe_event_fields_valid(const QwPeJournalEvent *event) {
+    if (event == NULL) {
+        return 0;
+    }
+    switch (event->type) {
+        case QW_PE_EVENT_GRAYSCALE:
+        case QW_PE_EVENT_DELETE:
+            return event->width == 0u && event->height == 0u &&
+                   event->data_size == 0u && event->data == NULL;
+        case QW_PE_EVENT_REPLACE:
+        case QW_PE_EVENT_REPLACE_ALL:
+            return event->width != 0u && event->height != 0u &&
+                   event->data_size ==
+                       (uint64_t)event->width * (uint64_t)event->height * 4u &&
+                   event->data != NULL;
+        case QW_PE_EVENT_UNDO:
+        case QW_PE_EVENT_REDO:
+            return event->instance_id == 0u && event->width == 0u &&
+                   event->height == 0u && event->data_size == 0u &&
+                   event->data == NULL;
+        case QW_PE_EVENT_HISTORY_LIMIT:
+            return event->instance_id == 0u && event->width == 0u &&
+                   event->height == 0u &&
+                   event->data_size <= QW_PDF_EDIT_HISTORY_MAX_LIMIT &&
+                   event->data == NULL;
+        default:
+            return 0;
+    }
+}
+
+QwStatus qw_pdf_edit_save_project(const QwPdfEdit *edit,
+                                  QwBuffer *out_project, QwReport *report) {
+    QwPdfEditHistoryInfo history;
+    QwBuffer out;
+    uint8_t header[QW_PDF_EDIT_PROJECT_HEADER_SIZE];
+    uint8_t footer[QW_PDF_EDIT_PROJECT_FOOTER_SIZE];
+    uint8_t *record = NULL;
+    size_t index;
+    size_t journal_size = 0u;
+    size_t total_size;
+    size_t payload_size;
+    uint32_t crc;
+    QwStatus status;
+
+    if (out_project == NULL) {
+        return qw_pe_fail(report, QW_STATUS_ERR_INVALID_ARGUMENT,
+                          "pdf/edit_invalid_argument",
+                          "out_project must be non-NULL");
+    }
+    memset(out_project, 0, sizeof(*out_project));
+    if (edit == NULL || edit->base_pdf == NULL || edit->base_size == 0u) {
+        return qw_pe_fail(report, QW_STATUS_ERR_INVALID_ARGUMENT,
+                          "pdf/edit_invalid_argument",
+                          "edit with a retained base PDF is required");
+    }
+    if (edit->event_count > QW_PDF_EDIT_PROJECT_MAX_EVENTS) {
+        return qw_pe_fail(report, QW_STATUS_ERR_RESOURCE_LIMIT,
+                          QW_PDF_EDIT_PROJECT_ERROR_LIMIT,
+                          "editor journal exceeds the maximum event count");
+    }
+    if (edit->base_size >
+        (size_t)QW_PDF_EDIT_PROJECT_MAX_SIZE - QW_PDF_EDIT_PROJECT_HEADER_SIZE -
+            QW_PDF_EDIT_PROJECT_FOOTER_SIZE) {
+        return qw_pe_fail(report, QW_STATUS_ERR_RESOURCE_LIMIT,
+                          QW_PDF_EDIT_PROJECT_ERROR_LIMIT,
+                          "base PDF is too large for the project format");
+    }
+    for (index = 0u; index < edit->event_count; index++) {
+        const QwPeJournalEvent *event = &edit->events[index];
+        size_t add;
+        uint64_t payload_bytes =
+            (event->type == QW_PE_EVENT_REPLACE ||
+             event->type == QW_PE_EVENT_REPLACE_ALL)
+                ? event->data_size
+                : 0u;
+        if (!qw_pe_event_fields_valid(event)) {
+            return qw_pe_fail(report, QW_STATUS_ERR_INTERNAL,
+                              QW_PDF_EDIT_PROJECT_ERROR_CORRUPT,
+                              "editor journal contains an invalid event");
+        }
+        if (journal_size > (size_t)QW_PDF_EDIT_PROJECT_MAX_SIZE -
+                                QW_PDF_EDIT_PROJECT_EVENT_HEADER_SIZE ||
+            payload_bytes >
+                (uint64_t)((size_t)QW_PDF_EDIT_PROJECT_MAX_SIZE -
+                           journal_size -
+                           QW_PDF_EDIT_PROJECT_EVENT_HEADER_SIZE)) {
+            return qw_pe_fail(report, QW_STATUS_ERR_RESOURCE_LIMIT,
+                              QW_PDF_EDIT_PROJECT_ERROR_LIMIT,
+                              "project journal exceeds the size limit");
+        }
+        add = (size_t)payload_bytes + QW_PDF_EDIT_PROJECT_EVENT_HEADER_SIZE;
+        journal_size += add;
+    }
+    if (journal_size > (size_t)QW_PDF_EDIT_PROJECT_MAX_SIZE -
+                           QW_PDF_EDIT_PROJECT_HEADER_SIZE -
+                           QW_PDF_EDIT_PROJECT_FOOTER_SIZE -
+                           edit->base_size) {
+        return qw_pe_fail(report, QW_STATUS_ERR_RESOURCE_LIMIT,
+                          QW_PDF_EDIT_PROJECT_ERROR_LIMIT,
+                          "project blob exceeds the size limit");
+    }
+    total_size = QW_PDF_EDIT_PROJECT_HEADER_SIZE + edit->base_size +
+                 journal_size + QW_PDF_EDIT_PROJECT_FOOTER_SIZE;
+    payload_size = edit->base_size + journal_size +
+                   QW_PDF_EDIT_PROJECT_FOOTER_SIZE;
+    status = qw_pdf_edit_history_info(edit, &history);
+    if (status != QW_STATUS_OK) {
+        return qw_pe_fail(report, status, "pdf/edit_invalid_argument",
+                          "cannot read editor history state");
+    }
+
+    qw_buffer_init(&out);
+    if (qw_buffer_reserve(&out, total_size) != QW_STATUS_OK) {
+        qw_buffer_free(&out);
+        return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                          "internal/out_of_memory",
+                          "cannot allocate the project output buffer");
+    }
+    memset(header, 0, sizeof(header));
+    memcpy(header, QW_PDF_EDIT_PROJECT_MAGIC, 8u);
+    qw_pe_write_u32(header + 8u, QW_PDF_EDIT_PROJECT_VERSION);
+    qw_pe_write_u32(header + 12u, QW_PDF_EDIT_PROJECT_ENDIAN_MARKER);
+    qw_pe_write_u32(header + 16u, QW_PDF_EDIT_PROJECT_HEADER_SIZE);
+    qw_pe_write_u32(header + 20u, 0u);
+    qw_pe_write_u64(header + 24u, (uint64_t)total_size);
+    qw_pe_write_u64(header + 32u, (uint64_t)edit->base_size);
+    qw_pe_write_u64(header + 40u, (uint64_t)edit->event_count);
+    qw_pe_write_u64(header + 48u, (uint64_t)payload_size);
+    qw_pe_write_u32(header + 56u, QW_PDF_EDIT_PROJECT_FOOTER_SIZE);
+    qw_pe_write_u32(header + 60u,
+                    (uint32_t)(sizeof(void *) * 8u));
+    qw_pe_write_u32(header + 64u, 0u);
+    qw_pe_write_u32(header + 68u, 0u);
+    qw_pe_write_u64(header + 72u, 0u);
+
+    record = (uint8_t *)calloc(1u, QW_PDF_EDIT_PROJECT_EVENT_HEADER_SIZE);
+    if (record == NULL) {
+        qw_buffer_free(&out);
+        return qw_pe_fail(report, QW_STATUS_ERR_OUT_OF_MEMORY,
+                          "internal/out_of_memory",
+                          "cannot allocate the project event header");
+    }
+    if (qw_buffer_append(&out, header, sizeof(header)) != QW_STATUS_OK ||
+        qw_buffer_append(&out, edit->base_pdf, edit->base_size) !=
+            QW_STATUS_OK) {
+        status = QW_STATUS_ERR_OUT_OF_MEMORY;
+        goto fail;
+    }
+    for (index = 0u; index < edit->event_count; index++) {
+        const QwPeJournalEvent *event = &edit->events[index];
+        memset(record, 0, QW_PDF_EDIT_PROJECT_EVENT_HEADER_SIZE);
+        qw_pe_write_u32(record + 0u, event->type);
+        qw_pe_write_u32(record + 4u, event->width);
+        qw_pe_write_u32(record + 8u, event->height);
+        qw_pe_write_u32(record + 12u, 0u);
+        qw_pe_write_u64(record + 16u, event->instance_id);
+        qw_pe_write_u64(record + 24u, event->data_size);
+        if (qw_buffer_append(&out, record,
+                             QW_PDF_EDIT_PROJECT_EVENT_HEADER_SIZE) !=
+                QW_STATUS_OK ||
+            ((event->type == QW_PE_EVENT_REPLACE ||
+              event->type == QW_PE_EVENT_REPLACE_ALL) &&
+             event->data_size != 0u &&
+             qw_buffer_append(&out, event->data,
+                              (size_t)event->data_size) != QW_STATUS_OK)) {
+            status = QW_STATUS_ERR_OUT_OF_MEMORY;
+            goto fail;
+        }
+    }
+    memset(footer, 0, sizeof(footer));
+    qw_pe_write_u64(footer + 0u, (uint64_t)history.history_limit);
+    qw_pe_write_u64(footer + 8u, (uint64_t)history.undo_depth);
+    qw_pe_write_u64(footer + 16u, (uint64_t)history.redo_depth);
+    qw_pe_write_u64(footer + 24u, (uint64_t)history.state_count);
+    qw_pe_write_u64(footer + 32u, history.revision);
+    qw_pe_write_u64(footer + 40u, history.next_revision);
+    qw_pe_write_u64(footer + 48u, (uint64_t)history.dropped_state_count);
+    qw_pe_write_u64(footer + 56u, (uint64_t)history.cleared_redo_count);
+    if (qw_buffer_append(&out, footer, sizeof(footer)) != QW_STATUS_OK) {
+        status = QW_STATUS_ERR_OUT_OF_MEMORY;
+        goto fail;
+    }
+    if (out.size != total_size) {
+        status = QW_STATUS_ERR_INTERNAL;
+        goto fail;
+    }
+    crc = qw_pe_project_crc(out.data, out.size);
+    qw_pe_write_u32(out.data + 64u, crc);
+    free(record);
+    *out_project = out;
+    return QW_STATUS_OK;
+
+fail:
+    free(record);
+    qw_buffer_free(&out);
+    memset(out_project, 0, sizeof(*out_project));
+    return qw_pe_fail(report, status,
+                      status == QW_STATUS_ERR_OUT_OF_MEMORY
+                          ? "internal/out_of_memory"
+                          : QW_PDF_EDIT_PROJECT_ERROR_CORRUPT,
+                      "cannot serialize the edit project");
+}
+
+QwStatus qw_pdf_edit_open_project(const uint8_t *data, size_t size,
+                                  const QwLimits *limits, QwReport *report,
+                                  QwPdfEdit **out_edit) {
+    uint32_t version;
+    uint32_t endian;
+    uint32_t header_size;
+    uint32_t flags;
+    uint32_t footer_size;
+    uint32_t abi_word_bits;
+    uint32_t stored_crc;
+    uint64_t total_size;
+    uint64_t base_size;
+    uint64_t event_count;
+    uint64_t payload_size;
+    const uint8_t *base;
+    const uint8_t *cursor;
+    const uint8_t *journal_end;
+    const uint8_t *footer;
+    QwPdfEdit *edit = NULL;
+    QwStatus status = QW_STATUS_OK;
+    size_t index;
+
+    if (out_edit != NULL) {
+        *out_edit = NULL;
+    }
+    if (data == NULL || size == 0u || out_edit == NULL) {
+        return qw_pe_fail(report, QW_STATUS_ERR_INVALID_ARGUMENT,
+                          "pdf/edit_invalid_argument",
+                          "project data, size and out_edit must be valid");
+    }
+    if (size < 8u) {
+        return qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
+                          QW_PDF_EDIT_PROJECT_ERROR_TRUNCATED,
+                          "project blob is shorter than its magic");
+    }
+    if (memcmp(data, QW_PDF_EDIT_PROJECT_MAGIC, 8u) != 0) {
+        return qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
+                          QW_PDF_EDIT_PROJECT_ERROR_BAD_MAGIC,
+                          "project blob has an unrecognized magic");
+    }
+    if (size < QW_PDF_EDIT_PROJECT_HEADER_SIZE) {
+        return qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
+                          QW_PDF_EDIT_PROJECT_ERROR_TRUNCATED,
+                          "project blob is shorter than its header");
+    }
+    if (size > (size_t)QW_PDF_EDIT_PROJECT_MAX_SIZE) {
+        return qw_pe_fail(report, QW_STATUS_ERR_RESOURCE_LIMIT,
+                          QW_PDF_EDIT_PROJECT_ERROR_LIMIT,
+                          "project blob exceeds the supported size limit");
+    }
+    version = qw_pe_read_u32(data + 8u);
+    if (version != QW_PDF_EDIT_PROJECT_VERSION) {
+        return qw_pe_fail(report, QW_STATUS_ERR_UNSUPPORTED,
+                          QW_PDF_EDIT_PROJECT_ERROR_UNSUPPORTED_VERSION,
+                          "project format version is not supported");
+    }
+    endian = qw_pe_read_u32(data + 12u);
+    if (endian != QW_PDF_EDIT_PROJECT_ENDIAN_MARKER) {
+        return qw_pe_fail(report, QW_STATUS_ERR_UNSUPPORTED,
+                          QW_PDF_EDIT_PROJECT_ERROR_UNSUPPORTED_ABI,
+                          "project endianness does not match this reader");
+    }
+    header_size = qw_pe_read_u32(data + 16u);
+    flags = qw_pe_read_u32(data + 20u);
+    total_size = qw_pe_read_u64(data + 24u);
+    base_size = qw_pe_read_u64(data + 32u);
+    event_count = qw_pe_read_u64(data + 40u);
+    payload_size = qw_pe_read_u64(data + 48u);
+    footer_size = qw_pe_read_u32(data + 56u);
+    abi_word_bits = qw_pe_read_u32(data + 60u);
+    stored_crc = qw_pe_read_u32(data + 64u);
+    if (header_size != QW_PDF_EDIT_PROJECT_HEADER_SIZE ||
+        flags != 0u || qw_pe_read_u32(data + 68u) != 0u ||
+        qw_pe_read_u64(data + 72u) != 0u) {
+        return qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
+                          QW_PDF_EDIT_PROJECT_ERROR_CORRUPT,
+                          "unsupported project header flags/reserved fields");
+    }
+    if (abi_word_bits != (uint32_t)(sizeof(void *) * 8u)) {
+        return qw_pe_fail(report, QW_STATUS_ERR_UNSUPPORTED,
+                          QW_PDF_EDIT_PROJECT_ERROR_UNSUPPORTED_ABI,
+                          "project ABI word size does not match this reader");
+    }
+    if (footer_size != QW_PDF_EDIT_PROJECT_FOOTER_SIZE) {
+        return qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
+                          QW_PDF_EDIT_PROJECT_ERROR_CORRUPT,
+                          "project footer size is invalid");
+    }
+    if (total_size > (uint64_t)size) {
+        return qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
+                          QW_PDF_EDIT_PROJECT_ERROR_TRUNCATED,
+                          "project blob is shorter than its declared size");
+    }
+    if (total_size != (uint64_t)size) {
+        return qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
+                          QW_PDF_EDIT_PROJECT_ERROR_CORRUPT,
+                          "project blob has trailing bytes or a tampered "
+                          "total size");
+    }
+    if (payload_size != total_size - QW_PDF_EDIT_PROJECT_HEADER_SIZE ||
+        base_size == 0u || base_size > payload_size ||
+        payload_size - base_size < QW_PDF_EDIT_PROJECT_FOOTER_SIZE) {
+        return qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
+                          QW_PDF_EDIT_PROJECT_ERROR_CORRUPT,
+                          "project payload/base/footer lengths are invalid");
+    }
+    if (event_count > QW_PDF_EDIT_PROJECT_MAX_EVENTS) {
+        return qw_pe_fail(report, QW_STATUS_ERR_RESOURCE_LIMIT,
+                          QW_PDF_EDIT_PROJECT_ERROR_LIMIT,
+                          "project event count exceeds the supported limit");
+    }
+    if (stored_crc != qw_pe_project_crc(data, size)) {
+        return qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
+                          QW_PDF_EDIT_PROJECT_ERROR_CORRUPT,
+                          "project payload CRC does not match");
+    }
+    base = data + QW_PDF_EDIT_PROJECT_HEADER_SIZE;
+    cursor = base + (size_t)base_size;
+    journal_end = cursor + (size_t)(payload_size - base_size -
+                                    QW_PDF_EDIT_PROJECT_FOOTER_SIZE);
+    footer = journal_end;
+
+    /* The base PDF is opened with caller limits; replay then runs the same
+     * public operations that produced the original editor. */
+    status = qw_pdf_edit_open(base, (size_t)base_size, limits, report, &edit);
+    if (status != QW_STATUS_OK || edit == NULL) {
+        if (edit != NULL) {
+            qw_pdf_edit_close(edit);
+        }
+        if (report != NULL && !qw_report_failed(report)) {
+            return qw_pe_fail(report, status != QW_STATUS_OK
+                                          ? status
+                                          : QW_STATUS_ERR_FORMAT,
+                              QW_PDF_EDIT_PROJECT_ERROR_CORRUPT,
+                              "project base PDF could not be opened");
+        }
+        return status != QW_STATUS_OK ? status : QW_STATUS_ERR_FORMAT;
+    }
+    for (index = 0u; index < (size_t)event_count; index++) {
+        uint32_t type;
+        uint32_t width;
+        uint32_t height;
+        uint32_t reserved;
+        uint64_t instance_id;
+        uint64_t data_size;
+        const uint8_t *event_data = NULL;
+        const uint8_t *next;
+        size_t payload_bytes = 0u;
+        if ((size_t)(journal_end - cursor) <
+            QW_PDF_EDIT_PROJECT_EVENT_HEADER_SIZE) {
+            status = qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
+                                QW_PDF_EDIT_PROJECT_ERROR_TRUNCATED,
+                                "project journal ends inside an event header");
+            goto replay_fail;
+        }
+        type = qw_pe_read_u32(cursor + 0u);
+        width = qw_pe_read_u32(cursor + 4u);
+        height = qw_pe_read_u32(cursor + 8u);
+        reserved = qw_pe_read_u32(cursor + 12u);
+        instance_id = qw_pe_read_u64(cursor + 16u);
+        data_size = qw_pe_read_u64(cursor + 24u);
+        next = cursor + QW_PDF_EDIT_PROJECT_EVENT_HEADER_SIZE;
+        if (reserved != 0u) {
+            status = qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
+                                QW_PDF_EDIT_PROJECT_ERROR_CORRUPT,
+                                "project journal event has reserved data");
+            goto replay_fail;
+        }
+        if (type == QW_PE_EVENT_REPLACE || type == QW_PE_EVENT_REPLACE_ALL) {
+            uint64_t expected;
+            if (width == 0u || height == 0u ||
+                (uint64_t)width * (uint64_t)height > (uint64_t)SIZE_MAX / 4u) {
+                status = qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
+                                    QW_PDF_EDIT_PROJECT_ERROR_CORRUPT,
+                                    "project replace event dimensions are "
+                                    "invalid");
+                goto replay_fail;
+            }
+            expected = (uint64_t)width * (uint64_t)height * 4u;
+            if (data_size != expected ||
+                data_size > (uint64_t)(journal_end - next)) {
+                status = qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
+                                    data_size > (uint64_t)(journal_end - next)
+                                        ? QW_PDF_EDIT_PROJECT_ERROR_TRUNCATED
+                                        : QW_PDF_EDIT_PROJECT_ERROR_CORRUPT,
+                                    "project replace event data length is "
+                                    "invalid");
+                goto replay_fail;
+            }
+            event_data = next;
+            payload_bytes = (size_t)data_size;
+        } else if (type == QW_PE_EVENT_GRAYSCALE ||
+                   type == QW_PE_EVENT_DELETE) {
+            if (width != 0u || height != 0u || data_size != 0u) {
+                status = qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
+                                    QW_PDF_EDIT_PROJECT_ERROR_CORRUPT,
+                                    "project draw event carries unexpected "
+                                    "fields");
+                goto replay_fail;
+            }
+        } else if (type == QW_PE_EVENT_UNDO || type == QW_PE_EVENT_REDO) {
+            if (instance_id != 0u || width != 0u || height != 0u ||
+                data_size != 0u) {
+                status = qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
+                                    QW_PDF_EDIT_PROJECT_ERROR_CORRUPT,
+                                    "project history event carries "
+                                    "unexpected fields");
+                goto replay_fail;
+            }
+        } else if (type == QW_PE_EVENT_HISTORY_LIMIT) {
+            if (instance_id != 0u || width != 0u || height != 0u ||
+                data_size > QW_PDF_EDIT_HISTORY_MAX_LIMIT) {
+                status = qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
+                                    QW_PDF_EDIT_PROJECT_ERROR_CORRUPT,
+                                    "project history-limit event is invalid");
+                goto replay_fail;
+            }
+        } else {
+            status = qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
+                                QW_PDF_EDIT_PROJECT_ERROR_INVALID_EVENT,
+                                "project journal contains an unknown event "
+                                "type");
+            goto replay_fail;
+        }
+        if ((size_t)(journal_end - next) < payload_bytes) {
+            status = qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
+                                QW_PDF_EDIT_PROJECT_ERROR_TRUNCATED,
+                                "project event data exceeds the journal");
+            goto replay_fail;
+        }
+        cursor = next + payload_bytes;
+        switch (type) {
+            case QW_PE_EVENT_GRAYSCALE:
+                status = qw_pdf_edit_grayscale(edit, instance_id, NULL, NULL);
+                break;
+            case QW_PE_EVENT_REPLACE: {
+                QwPdfEditRgba8 block;
+                memset(&block, 0, sizeof(block));
+                block.width = width;
+                block.height = height;
+                block.pixels = event_data;
+                block.size = (size_t)data_size;
+                status = qw_pdf_edit_replace_draw_rgba8(
+                    edit, instance_id, &block, NULL, NULL);
+                break;
+            }
+            case QW_PE_EVENT_DELETE:
+                status = qw_pdf_edit_delete_draw(edit, instance_id, NULL, NULL);
+                break;
+            case QW_PE_EVENT_REPLACE_ALL: {
+                QwPdfEditRgba8 block;
+                memset(&block, 0, sizeof(block));
+                block.width = width;
+                block.height = height;
+                block.pixels = event_data;
+                block.size = (size_t)data_size;
+                status = qw_pdf_edit_replace_all_rgba8(
+                    edit, instance_id, &block, NULL, NULL);
+                break;
+            }
+            case QW_PE_EVENT_UNDO:
+                status = qw_pdf_edit_undo(edit, NULL);
+                break;
+            case QW_PE_EVENT_REDO:
+                status = qw_pdf_edit_redo(edit, NULL);
+                break;
+            case QW_PE_EVENT_HISTORY_LIMIT:
+                status = qw_pdf_edit_set_history_limit(
+                    edit, (size_t)data_size, NULL);
+                break;
+            default:
+                status = QW_STATUS_ERR_FORMAT;
+                break;
+        }
+        if (status != QW_STATUS_OK) {
+            if (status == QW_STATUS_ERR_OUT_OF_MEMORY) {
+                (void)qw_pe_fail(report, status, "internal/out_of_memory",
+                                 "out of memory replaying project journal");
+            } else {
+                (void)qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
+                                 QW_PDF_EDIT_PROJECT_ERROR_INVALID_EVENT,
+                                 "a project journal event could not be "
+                                 "replayed");
+            }
+            goto replay_fail;
+        }
+    }
+    if (cursor != journal_end) {
+        status = qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
+                            QW_PDF_EDIT_PROJECT_ERROR_CORRUPT,
+                            "project journal has trailing unconsumed bytes");
+        goto replay_fail;
+    }
+    {
+        QwPdfEditHistoryInfo actual;
+        QwPdfEditHistoryInfo expected;
+        memset(&expected, 0, sizeof(expected));
+        expected.history_limit = (size_t)qw_pe_read_u64(footer + 0u);
+        expected.undo_depth = (size_t)qw_pe_read_u64(footer + 8u);
+        expected.redo_depth = (size_t)qw_pe_read_u64(footer + 16u);
+        expected.state_count = (size_t)qw_pe_read_u64(footer + 24u);
+        expected.revision = qw_pe_read_u64(footer + 32u);
+        expected.next_revision = qw_pe_read_u64(footer + 40u);
+        expected.dropped_state_count = (size_t)qw_pe_read_u64(footer + 48u);
+        expected.cleared_redo_count = (size_t)qw_pe_read_u64(footer + 56u);
+        if (qw_pdf_edit_history_info(edit, &actual) != QW_STATUS_OK ||
+            edit->event_count != (size_t)event_count ||
+            memcmp(&actual, &expected, sizeof(actual)) != 0) {
+            status = qw_pe_fail(report, QW_STATUS_ERR_FORMAT,
+                                QW_PDF_EDIT_PROJECT_ERROR_CORRUPT,
+                                "project history footer does not match the "
+                                "replayed journal state");
+            goto replay_fail;
+        }
+    }
+    *out_edit = edit;
+    return QW_STATUS_OK;
+
+replay_fail:
+    if (edit != NULL) {
+        qw_pdf_edit_close(edit);
+    }
+    if (out_edit != NULL) {
+        *out_edit = NULL;
     }
     return status;
 }

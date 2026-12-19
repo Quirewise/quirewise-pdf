@@ -596,6 +596,11 @@ static void qw_pe_text_build_scope_maps_form(
         if (parent->resources_known) {
             qw_pe_text_fill_resources(map, scope_resources[scope->parent], 1,
                                        1, snapshot->arena, &ok);
+            /* Propagate the dictionaries actually used by ancestors so a
+             * child Form with no /Resources of its own can inherit this
+             * parent's resolved dictionary (including page-tree-inherited
+             * resources). Parents precede children in layout scope order. */
+            scope_resources[scope_index] = scope_resources[scope->parent];
         } else {
             map->resources_reason = qw_pe_text_const(
                 snapshot->arena,

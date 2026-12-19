@@ -197,9 +197,10 @@ model into the PDF library and installs `include/quirewise/pdf/pdf_edit.h` plus
 the `Quirewise::PdfEdit` interface target (linking `Quirewise::Pdf`). With the
 option off, the default library's public headers, exported symbols and ABI are
 unchanged (still 142 exported `qw_pdf_*` symbols in a shared build, and
-`pdf_edit.h` is not installed); turning it on adds twenty-eight `qw_pdf_edit_*`
-exports (ten image-edit D1 symbols, nine text-provenance D2 symbols and nine
-replace/delete/history D3 symbols; 170 `qw_pdf_*` total).
+`pdf_edit.h` is not installed); turning it on adds thirty `qw_pdf_edit_*`
+exports (ten image-edit D1 symbols, nine text-provenance D2 symbols, nine
+replace/delete/history D3A symbols and two D3B project save/open symbols; 172
+`qw_pdf_*` total).
 
 ```c
 #include "quirewise/pdf/pdf_edit.h"
@@ -249,9 +250,14 @@ so gaps are possible) and undo restores the original slot/id. A rejected edit
 leaves the editor, history and its future output unchanged.
 
 When the original `/Name` token is a plain PDF name, the fresh resource name is
-chosen at the same byte length (for example `/Im1` becomes `/Q01`), so the
-image-token rewrite never shifts later content bytes or text-source offsets.
-Extremely long names fall back to an `ImEditN` name.
+always chosen at the same byte length (for example `/Im1` becomes `/AAA`),
+because candidates are deterministic base-62 regular names. One-character
+names are supported (all 62 A-Za-z0-9 characters are tried); longer lengths
+enumerate the full short-name space and up to 1,000,000 candidates. If no
+fresh same-length name exists (all candidates occupied, or a decoded token
+name longer than 159 characters), the COW edit rejects before any mutation
+with `pdf/edit_resource_name_unavailable`; it never falls back to a different
+length and never shifts content bytes or text-source offsets.
 
 `qw_pdf_edit_write()` serializes the whole document deterministically through
 the package's object-level writer (renumbering all reachable objects) into one
@@ -327,7 +333,14 @@ reproduced identical text runs and geometry and unchanged text-region pixels
 Form scope/resources/Matrix mapping,
 page-tree inherited resources, missing-font unknown mapping with warnings,
 EMPTY pages, complex-layout fallback warnings, and the W3C dummy and RFC 2616
-historical PDFs.
+historical PDFs. Review-fix coverage adds self-authored direct and nested Form
+fixtures where a Form has no own `/Resources`: the direct Form resolves its
+Helvetica `/F1` via scope 1 with `resources_inherited=1` from the page
+dictionary, and the nested Fm1 (inside Fm0 whose own `/F1` is Courier object
+11, while the page `/F1` is Helvetica object 10) resolves Courier object 11
+via scope 2 inheriting Fm0's resource dictionary object 6. The scope maps
+assert parent-resource propagation, actual `scope_index`, resources object and
+inheritance flags; sources locate to the concrete Form streams.
 
 ### Replace/delete draws, shared replace-all and bounded undo/redo (D3A)
 
@@ -381,10 +394,12 @@ Restoring a revision restores page dictionaries/resources/content bytes, draw
 enumeration and D2 text semantics; already-returned independent text snapshots
 remain readable.
 
-**Persistence gap:** history/redo/revision ids exist only in memory. A written
-PDF reopens as the current image/text/edit state and remains editable, but its
-history starts at revision 0. Cross-process undo/redo or a persisted edit
-journal is not implemented in D3A.
+**Persistence gap in plain PDF output:** a PDF written by
+`qw_pdf_edit_write()` reopens as the current image/text/edit state and remains
+editable, but its history starts at revision 0 because PDF has no editor
+journal. PDF-D3B's separate project save/open API below persists the base PDF
+plus the edit journal and restores undo/redo/revision state across process
+restarts.
 
 `tests/pdf_edit_d3_test.c` exercises every operation on the M2 Chinese/list
 page (two shared image draws), including exact D2 text-record/glyph/cluster/
@@ -396,7 +411,70 @@ self-authored `unsupported-and-nested` fixture. A separate old ABI3 CLI run on
 the written outputs confirms identical text/geometry and pixel changes only in
 the intended image blocks (the target block for replace/delete, both shared
 blocks for replace-all, and undo/redo byte-identical to the corresponding
-states).
+states). Review-fix regression coverage in the same target uses the
+self-authored `/X Do` + trailing-text fixture: one-character names are replaced
+by a fresh one-character name so all D2 offsets stay fixed for grayscale,
+replace and shared replace-all; when all 62 one-character names are occupied,
+the three COW operations reject with `pdf/edit_resource_name_unavailable`
+before any page/history/output mutation. New objects are batched and registered
+only by the commit helper after content capture and history/object-table
+capacity reservation, so failed operations leave no unreachable object-table
+entries.
+
+### Self-contained versioned edit projects (D3B)
+
+`qw_pdf_edit_save_project(edit, &out_project, report)` serializes the retained
+base PDF, the canonical edit-event journal and a fixed footer into one
+self-contained little-endian blob. `qw_pdf_edit_open_project(data, size,
+limits, report, &out_edit)` validates the blob, opens the base PDF under the
+caller's `QwLimits`, then replays the journal through the same public
+operations. It restores not only the current pages, draws and D2 text/native
+maps but also the complete in-memory history state: current undo/redo cursor
+(including a save made after undo with a live redo branch), revision and
+next-revision ids, history limit, state count, dropped-state count and
+cleared-redo count. `save_project` is `const` and byte-deterministic; saving
+immediately after opening reproduces the exact blob. The blob is independent of
+the caller's input buffers, editor and paths (the open editor copies all base
+and event data it needs; the caller may overwrite/free the blob, original
+input and original editor immediately after a successful open). A failed open
+returns `*out_edit == NULL`, never mutates the borrowed input and reports a
+stable error; a failed save clears `out_project`.
+
+Project format v1 (all integers little-endian, fixed offsets, no external
+data): an 80-byte header (`QWPED3B\0` magic, version 1, endian marker
+`0x01020304`, header size 80, flags 0, total size, base size, event count,
+payload size, footer size 64, ABI word bits, IEEE CRC-32 over the whole blob
+with the CRC field treated as zero, reserved zeros); base PDF bytes; 32-byte
+event headers (`type`, `width`, `height`, reserved, `instance_id`,
+`data_size`) with event types grayscale=1, replace=2, delete=3, replace-all=4,
+undo=5, redo=6, history-limit=7; RGBA replace events carry
+`width*height*4` raw RGBA bytes, history-limit events carry the new bound in
+`data_size`, and all other event fields are canonical zeros. A 64-byte footer
+of eight u64 values stores limit, undo depth, redo depth, state count,
+revision, next revision, dropped states and cleared redo states. Open checks
+magic/version/endian/ABI, header/footer sizes, exact total/payload lengths,
+reserved/canonical fields, CRC, per-event bounds and overflow, replay success,
+exact journal consumption, event count and every footer field against the
+replayed `history_info`. Bounds are 1 GiB blob size and 1,000,000 events.
+Stable codes: `pdf/edit_project_bad_magic`, `...unsupported_version`,
+`...unsupported_abi`, `...truncated`, `...corrupt`, `...limit`,
+`...invalid_event`, plus normal base-open errors; allocation failures report
+`internal/out_of_memory`. The base PDF is embedded uncompressed in the project,
+so a project is self-contained but larger than the written PDF.
+
+`tests/pdf_edit_project_test.c` covers initial/base-only round trips,
+grayscale/replace/delete/replace-all across a four-edit sequence with exact D2
+text/glyph/font/native map equality at every undo/redo revision, output and
+state byte-identity, save-after-undo with preserved redo, new edit after reopen
+undo clearing redo at the next monotonic revision, history-limit bounds and
+runtime lowering (dropped-state retention, undo availability, redo cursor),
+deterministic double-save/resave, self-contained blobs after source release,
+and a failure matrix (bad magic/version/endian/ABI/flags/header/footer sizes,
+CRC tamper, truncated at many offsets, trailing bytes, tampered lengths/counts/
+event fields/footer state, corrupt base with valid CRC, tiny limits, NULL/in-
+valid arguments, input immutability and output clearing). It reuses the M2
+self-authored M3 fixture and the D2/D3 helper checks; it does not edit or claim
+W3C/RFC documents.
 
 
 ## Composition: merge and split
@@ -532,7 +610,10 @@ Diagnostics and their strings are malloc-owned and released with
 Windows `.def` and Linux version-script export lists are generated from the
 public headers (`cmake/quirewise_pdf.def`, `cmake/quirewise_pdf.map`): 142
 public `qw_pdf_*` symbols are exported, while internal prefixes such as
-`t13_*` and `qwpl_*` are hidden. The package version is 0.18.0.
+`t13_*` and `qwpl_*` are hidden. With `QUIREWISE_PDF_BUILD_EDIT=ON` the shared
+library exports 172 `qw_pdf_*` symbols (142 default + 30 edit, including the
+D3B project save/open APIs); internal edit helpers such as the commit writer
+remain hidden. The package version is 0.18.0.
 
 ## Tests
 
@@ -554,14 +635,27 @@ public `qw_pdf_*` symbols are exported, while internal prefixes such as
 - `quirewise_pdf_edit_text` — M2 Chinese/list `•` + two shared image draws
   through a D1 edit with text/glyph/cluster/font-byte invariance and reopen;
   `/Contents` text array, Form and inherited-resource provenance, missing-font
-  unknowns, EMPTY/bad-argument behavior, complex-layout fallback warnings, and
-  independent W3C/RFC text mapping.
+  unknowns, direct/nested Form inherited-Resources mapping (parent resource
+  propagation to the actual `scope_index`, resources object and
+  `resources_inherited` flag, Helvetica/Courier object identity), EMPTY/
+  bad-argument behavior, complex-layout fallback warnings, and independent
+  W3C/RFC text mapping.
 - `quirewise_pdf_edit_d3` — replace one draw with opaque RGBA8 (pattern bytes,
   alpha/size/overflow rejection), delete a shared-image draw (target block
   gone, sibling/text unchanged, slot gaps and undo restore), replace-all with
   one shared image object on M2 and on the two-page shared fixture, exact D2
   text/font records and content-token checks, write/reopen, history bounds,
-  redo clearing, revision monotonicity and failed-operation isolation.
+  redo clearing, revision monotonicity and failed-operation isolation;
+  self-authored `/X Do` + trailing-text coverage for fresh one-character names
+  preserving every D2 offset across grayscale/replace/replace-all plus
+  all-62-names-occupied rejection with no mutation.
+- `quirewise_pdf_edit_project` - self-contained versioned project save/open:
+  base-only and multi-edit/replace-all/grayscale/delete round trips, exact D2
+  text/font/native-map and serialized-output equality at every undo/redo state,
+  saved redo cursors and branches, new-edit-after-reopen revision/redo
+  clearing, bounded/lowered history and dropped-state retention, deterministic
+  resave, self-contained blobs after source release, and malformed/truncated/
+  tampered/oversized/limit/NULL failure isolation.
 - `quirewise_pdf_ccitt` — Group 4 fixture decoding, PNG payload equality and
   the CCITT image round trip.
 - `quirewise_pdf_jbig2` — JBIG2 image embedded in a PDF decoded back to PNG

@@ -3203,6 +3203,415 @@ static void test_extra_shapes(void) {
     free(input);
 }
 
+static int read_history(QwPdfEdit *edit, QwPdfEditHistoryInfo *info,
+                        const char *label) {
+    int ok = qw_pdf_edit_history_info(edit, info) == QW_STATUS_OK;
+    check(ok, "%s: history_info succeeds", label);
+    return ok;
+}
+
+static int history_equals(const QwPdfEditHistoryInfo *a,
+                          const QwPdfEditHistoryInfo *b, const char *label) {
+    int ok = a->history_limit == b->history_limit &&
+             a->undo_depth == b->undo_depth &&
+             a->redo_depth == b->redo_depth &&
+             a->state_count == b->state_count &&
+             a->revision == b->revision &&
+             a->next_revision == b->next_revision &&
+             a->dropped_state_count == b->dropped_state_count &&
+             a->cleared_redo_count == b->cleared_redo_count;
+    check(ok, "%s: history info matches", label);
+    return ok;
+}
+
+static int blob_equals(const QwBuffer *a, const QwBuffer *b) {
+    return a->size == b->size &&
+           (a->size == 0u || memcmp(a->data, b->data, a->size) == 0);
+}
+
+/* Review-fix regression (P2): a one-character image resource name (/X Do)
+ * followed by text must get a fresh ONE-character name on grayscale,
+ * single replace and replace-all. Content bytes/length and every D2 text
+ * source offset must stay identical (only the name byte at the affected
+ * token changes). When all 62 one-character names are already occupied,
+ * grayscale/replace/replace-all must reject before mutation with
+ * pdf/edit_resource_name_unavailable and leave output/history/text unchanged;
+ * the old fallback to a 7-char ImEditN name silently shifted text offsets. */
+static void test_one_char_resource_names(void) {
+    const char *label = "d3-one-char-name";
+    uint8_t *input = NULL;
+    size_t input_size = 0u;
+    QwReport *report;
+    QwPdfEdit *edit = NULL;
+    QwPdfEditTextSnapshot *base_snap = NULL;
+    QwPdfEditTextSnapshot *after_snap = NULL;
+    QwPdfEditDraw base_draws[2];
+    QwPdfEditDraw d0, d1;
+    const uint8_t *base_bytes = NULL, *after_bytes = NULL;
+    size_t base_size = 0u, after_size = 0u;
+    const QwPdfLayoutSnapshot *base_layout, *after_layout;
+    char text[128];
+    uint8_t rgba[16 * 16 * 4];
+    uint8_t expected_rgb[16 * 16 * 3];
+    QwPdfEditRgba8 block;
+    size_t i;
+    int diffs;
+
+    memset(&block, 0, sizeof(block));
+    block.width = 16u;
+    block.height = 16u;
+    block.pixels = rgba;
+    block.size = sizeof(rgba);
+    fill_rgba_solid(rgba, 16u, 16u, 44u, 55u, 66u);
+    rgba_to_rgb(rgba, 16u, 16u, expected_rgb);
+
+    /* -------- grayscale and single replace on /X Do + trailing text -------- */
+    for (i = 0u; i < 2u; i++) {
+        int do_all = i == 1u;
+        const char *phase = do_all ? "replace-all" : "grayscale";
+        char phase_label[96];
+        snprintf(phase_label, sizeof(phase_label), "%s-%s", label, phase);
+        check(read_file(QW_PDF_EDIT_TEXT_FIXTURE_DIR
+                        "/one-char-image-name.pdf",
+                        &input, &input_size),
+              "%s: read self-authored /X Do + text fixture", phase_label);
+        if (input == NULL) return;
+        report = qw_report_create();
+        edit = open_editor(input, input_size, report);
+        check(edit != NULL && !qw_report_failed(report),
+              "%s: editor opens", phase_label);
+        qw_report_destroy(report);
+        if (edit == NULL) {
+            free(input);
+            input = NULL;
+            return;
+        }
+        base_snap = NULL;
+        after_snap = NULL;
+        memset(&d0, 0, sizeof(d0));
+        memset(&d1, 0, sizeof(d1));
+        report = qw_report_create();
+        base_snap = get_text(edit, 0u, report);
+        check(base_snap != NULL && !qw_report_failed(report),
+              "%s: baseline text snapshot", phase_label);
+        qw_report_destroy(report);
+        report = qw_report_create();
+        {
+            QwPdfDocument *raw = raw_open(input, input_size, NULL);
+            check(raw == NULL || check_layout_integrity(base_snap, raw,
+                                                        phase_label),
+                  "%s: baseline layout/source integrity", phase_label);
+            if (raw != NULL) qw_pdf_close(raw);
+        }
+        qw_report_destroy(report);
+        check(qw_pdf_edit_draw_count(edit) == 2u &&
+                  qw_pdf_edit_draw_at(edit, 0u, &d0) == QW_STATUS_OK &&
+                  qw_pdf_edit_draw_at(edit, 1u, &d1) == QW_STATUS_OK &&
+                  d0.resource_name != NULL &&
+                  strcmp(d0.resource_name, "X") == 0 &&
+                  d1.resource_name != NULL &&
+                  strcmp(d1.resource_name, "X") == 0 &&
+                  d0.image_object == d1.image_object,
+              "%s: baseline has two shared draws named X", phase_label);
+        base_draws[0] = d0;
+        base_draws[1] = d1;
+        check(snapshot_scope_bytes(base_snap, &base_bytes, &base_size),
+              "%s: baseline decoded content bytes available", phase_label);
+        base_layout = qw_pdf_edit_text_snapshot_layout(base_snap);
+        check(base_layout != NULL &&
+                  layout_logical_text(base_layout, text, sizeof(text), 0) &&
+                  strcmp(text, "After image text") == 0,
+              "%s: baseline trailing text is present", phase_label);
+
+        report = qw_report_create();
+        if (do_all) {
+            QwPdfEditReplaceAllInfo ainfo;
+            QwStatus st;
+            memset(&ainfo, 0, sizeof(ainfo));
+            st = qw_pdf_edit_replace_all_rgba8(edit, d0.instance_id, &block,
+                                               &ainfo, report);
+            check(st == QW_STATUS_OK && !qw_report_failed(report) &&
+                      ainfo.affected_draw_count == 2u &&
+                      ainfo.affected_page_count == 1u && ainfo.revision == 1u,
+                  "%s: replace-all succeeds for both shared /X draws",
+                  phase_label);
+        } else {
+            QwStatus st = qw_pdf_edit_grayscale(edit, d0.instance_id, NULL,
+                                                report);
+            check(st == QW_STATUS_OK && !qw_report_failed(report),
+                  "%s: grayscale succeeds for /X draw", phase_label);
+        }
+        qw_report_destroy(report);
+        {
+            QwPdfEditHistoryInfo hi;
+            check(qw_pdf_edit_history_info(edit, &hi) == QW_STATUS_OK &&
+                      hi.revision == 1u && hi.next_revision == 2u &&
+                      hi.undo_depth == 1u && hi.redo_depth == 0u,
+                  "%s: one COW revision recorded", phase_label);
+        }
+        memset(&d0, 0, sizeof(d0));
+        memset(&d1, 0, sizeof(d1));
+        check(qw_pdf_edit_draw_count(edit) == 2u &&
+                  qw_pdf_edit_draw_at(edit, 0u, &d0) == QW_STATUS_OK &&
+                  qw_pdf_edit_draw_at(edit, 1u, &d1) == QW_STATUS_OK,
+              "%s: both draws remain enumerated", phase_label);
+        check(d0.resource_name != NULL && strlen(d0.resource_name) == 1u &&
+                  d0.resource_name[0] != 'X' &&
+                  d0.instance_id == base_draws[0].instance_id &&
+                  d0.content_offset == base_draws[0].content_offset,
+              "%s: target draw keeps token offset and gets a 1-char fresh name",
+              phase_label);
+        if (do_all) {
+            check(d1.resource_name != NULL &&
+                      strcmp(d0.resource_name, d1.resource_name) == 0 &&
+                      d1.instance_id == base_draws[1].instance_id &&
+                      d1.content_offset == base_draws[1].content_offset &&
+                      d0.image_object == d1.image_object &&
+                      d0.image_object != base_draws[0].image_object,
+                  "%s: both affected draws share ONE new image and one-char "
+                  "fresh name; old image object differs", phase_label);
+            check_draw_rgb(edit, d0.instance_id, expected_rgb,
+                           sizeof(expected_rgb), 16u, 16u, phase_label);
+            check_draw_rgb(edit, d1.instance_id, expected_rgb,
+                           sizeof(expected_rgb), 16u, 16u, phase_label);
+        } else {
+            check(d1.resource_name != NULL &&
+                      strcmp(d1.resource_name, "X") == 0 &&
+                      d1.image_object == base_draws[1].image_object &&
+                      d1.content_offset == base_draws[1].content_offset,
+                  "%s: unselected sibling keeps /X resource/image/offset",
+                  phase_label);
+        }
+        report = qw_report_create();
+        after_snap = get_text(edit, 0u, report);
+        check(after_snap != NULL && !qw_report_failed(report),
+              "%s: post-edit text snapshot", phase_label);
+        qw_report_destroy(report);
+        report = qw_report_create();
+        {
+            QwPdfDocument *raw = raw_open(input, input_size, NULL);
+            check(raw == NULL || check_layout_integrity(after_snap, raw,
+                                                        phase_label),
+                  "%s: post-edit layout/source/native integrity", phase_label);
+            if (raw != NULL) qw_pdf_close(raw);
+        }
+        qw_report_destroy(report);
+        check(after_snap != NULL &&
+                  snapshot_scope_bytes(after_snap, &after_bytes, &after_size),
+              "%s: post-edit decoded content bytes available", phase_label);
+        after_layout = after_snap != NULL
+                           ? qw_pdf_edit_text_snapshot_layout(after_snap)
+                           : NULL;
+        check(base_layout != NULL && after_layout != NULL &&
+                  check_layout_text_records_equal(base_layout, after_layout,
+                                                  phase_label),
+              "%s: ALL D2 text/source offset records unchanged after COW edit",
+              phase_label);
+        check(after_layout != NULL &&
+                  layout_logical_text(after_layout, text, sizeof(text), 0) &&
+                  strcmp(text, "After image text") == 0,
+              "%s: trailing text remains intact and logically unchanged",
+              phase_label);
+        check(base_bytes != NULL && after_bytes != NULL &&
+                  base_size == after_size,
+              "%s: content byte length unchanged (no shifted text offsets)",
+              phase_label);
+        diffs = 0;
+        if (base_bytes != NULL && after_bytes != NULL &&
+            base_size == after_size) {
+            for (i = 0u; i < base_size; i++) {
+                if (base_bytes[i] != after_bytes[i]) {
+                    diffs++;
+                }
+            }
+        }
+        check(diffs == (do_all ? 2 : 1),
+              "%s: only the affected one-char name byte(s) differ in content "
+              "(diff bytes=%d, want %d)", phase_label, diffs, do_all ? 2 : 1);
+        check(base_bytes != NULL && after_bytes != NULL &&
+                  base_draws[0].content_offset + 1u < base_size &&
+                  base_bytes[base_draws[0].content_offset] == '/' &&
+                  base_bytes[base_draws[0].content_offset + 1u] == 'X' &&
+                  after_bytes[base_draws[0].content_offset] == '/' &&
+                  after_bytes[base_draws[0].content_offset + 1u] != 'X' &&
+                  after_bytes[base_draws[0].content_offset + 2u] == ' ' &&
+                  after_bytes[base_draws[0].content_offset + 3u] == 'D' &&
+                  after_bytes[base_draws[0].content_offset + 4u] == 'o',
+              "%s: /X Do token became /<fresh> Do with identical token length",
+              phase_label);
+        qw_pdf_edit_text_snapshot_release(base_snap);
+        qw_pdf_edit_text_snapshot_release(after_snap);
+        base_snap = NULL;
+        after_snap = NULL;
+        qw_pdf_edit_close(edit);
+        edit = NULL;
+        free(input);
+        input = NULL;
+    }
+
+    /* -------- all 62 one-character names occupied: reject before mutation -- */
+    {
+        const char *ex_label = "d3-one-char-exhausted";
+        QwTestOutput base_out, after_out;
+        QwPdfEditHistoryInfo before_hist, after_hist;
+        const uint8_t *ex_base_bytes = NULL, *ex_after_bytes = NULL;
+        size_t ex_base_size = 0u, ex_after_size = 0u;
+        QwPdfEditTextSnapshot *ex_snap = NULL;
+        const QwPdfLayoutSnapshot *ex_layout = NULL;
+        memset(&base_out, 0, sizeof(base_out));
+        memset(&after_out, 0, sizeof(after_out));
+        check(read_file(QW_PDF_EDIT_TEXT_FIXTURE_DIR
+                        "/one-char-image-name-exhausted.pdf",
+                        &input, &input_size),
+              "%s: read self-authored exhausted one-char fixture", ex_label);
+        if (input != NULL) {
+            report = qw_report_create();
+            edit = open_editor(input, input_size, report);
+            check(edit != NULL && !qw_report_failed(report),
+                  "%s: editor opens", ex_label);
+            qw_report_destroy(report);
+            if (edit != NULL) {
+                QwPdfEditDraw ex_draws[2];
+                memset(ex_draws, 0, sizeof(ex_draws));
+                report = qw_report_create();
+                ex_snap = get_text(edit, 0u, report);
+                check(ex_snap != NULL && !qw_report_failed(report),
+                      "%s: baseline snapshot available", ex_label);
+                qw_report_destroy(report);
+                ex_layout = ex_snap != NULL
+                                ? qw_pdf_edit_text_snapshot_layout(ex_snap)
+                                : NULL;
+                check(snapshot_scope_bytes(ex_snap, &ex_base_bytes,
+                                           &ex_base_size),
+                      "%s: baseline content bytes available", ex_label);
+                check(qw_pdf_edit_draw_count(edit) == 2u &&
+                          qw_pdf_edit_draw_at(edit, 0u, &ex_draws[0]) ==
+                              QW_STATUS_OK &&
+                          qw_pdf_edit_draw_at(edit, 1u, &ex_draws[1]) ==
+                              QW_STATUS_OK &&
+                          ex_draws[0].resource_name != NULL &&
+                          strcmp(ex_draws[0].resource_name, "X") == 0 &&
+                          ex_draws[1].resource_name != NULL &&
+                          strcmp(ex_draws[1].resource_name, "X") == 0,
+                      "%s: baseline has two /X draws", ex_label);
+                read_history(edit, &before_hist, ex_label);
+                report = qw_report_create();
+                check(write_editor(edit, &base_out, report) &&
+                          !qw_report_failed(report),
+                      "%s: baseline output writes", ex_label);
+                qw_report_destroy(report);
+
+                /* grayscale */
+                report = qw_report_create();
+                {
+                    QwStatus st = qw_pdf_edit_grayscale(
+                        edit, ex_draws[0].instance_id, NULL, report);
+                    check(st == QW_STATUS_ERR_RESOURCE_LIMIT &&
+                              report_has_error(report,
+                                               QW_PDF_EDIT_RESOURCE_NAME_ERROR),
+                          "%s: grayscale rejects exhausted one-char names with "
+                          "pdf/edit_resource_name_unavailable", ex_label);
+                }
+                qw_report_destroy(report);
+                /* replace one */
+                report = qw_report_create();
+                {
+                    QwStatus st = qw_pdf_edit_replace_draw_rgba8(
+                        edit, ex_draws[1].instance_id, &block, NULL, report);
+                    check(st == QW_STATUS_ERR_RESOURCE_LIMIT &&
+                              report_has_error(report,
+                                               QW_PDF_EDIT_RESOURCE_NAME_ERROR),
+                          "%s: replace rejects exhausted one-char names with "
+                          "pdf/edit_resource_name_unavailable", ex_label);
+                }
+                qw_report_destroy(report);
+                /* replace-all */
+                report = qw_report_create();
+                {
+                    QwStatus st = qw_pdf_edit_replace_all_rgba8(
+                        edit, ex_draws[0].instance_id, &block, NULL, report);
+                    check(st == QW_STATUS_ERR_RESOURCE_LIMIT &&
+                              report_has_error(report,
+                                               QW_PDF_EDIT_RESOURCE_NAME_ERROR),
+                          "%s: replace-all rejects exhausted one-char names "
+                          "with pdf/edit_resource_name_unavailable", ex_label);
+                }
+                qw_report_destroy(report);
+
+                read_history(edit, &after_hist, ex_label);
+                history_equals(&before_hist, &after_hist,
+                               "exhausted-name rejected edits leave history");
+                check(qw_pdf_edit_draw_count(edit) == 2u &&
+                          qw_pdf_edit_draw_at(edit, 0u, &d0) ==
+                              QW_STATUS_OK &&
+                          qw_pdf_edit_draw_at(edit, 1u, &d1) ==
+                              QW_STATUS_OK &&
+                          d0.resource_name != NULL &&
+                          strcmp(d0.resource_name, "X") == 0 &&
+                          d1.resource_name != NULL &&
+                          strcmp(d1.resource_name, "X") == 0 &&
+                          d0.image_object == ex_draws[0].image_object &&
+                          d1.image_object == ex_draws[1].image_object &&
+                          d0.content_offset == ex_draws[0].content_offset &&
+                          d1.content_offset == ex_draws[1].content_offset,
+                      "%s: rejected edits leave draw names/images/offsets "
+                      "unchanged", ex_label);
+                report = qw_report_create();
+                check(write_editor(edit, &after_out, report) &&
+                          !qw_report_failed(report),
+                      "%s: post-rejection output writes", ex_label);
+                qw_report_destroy(report);
+                check(blob_equals(&base_out.buffer, &after_out.buffer),
+                      "%s: post-rejection serialized output is byte-identical",
+                      ex_label);
+                report = qw_report_create();
+                after_snap = get_text(edit, 0u, report);
+                check(after_snap != NULL && !qw_report_failed(report),
+                      "%s: post-rejection snapshot available", ex_label);
+                qw_report_destroy(report);
+                check(after_snap != NULL && ex_snap != NULL &&
+                          check_layout_integrity(after_snap, NULL, ex_label),
+                      "%s: post-rejection layout integrity", ex_label);
+                check(after_snap != NULL &&
+                          snapshot_scope_bytes(after_snap, &ex_after_bytes,
+                                               &ex_after_size) &&
+                          ex_base_bytes != NULL &&
+                          ex_base_size == ex_after_size &&
+                          memcmp(ex_base_bytes, ex_after_bytes,
+                                 ex_base_size) == 0,
+                      "%s: rejected edits leave decoded content bytes untouched",
+                      ex_label);
+                check(ex_layout != NULL &&
+                          after_snap != NULL &&
+                          check_layout_text_records_equal(
+                              ex_layout,
+                              qw_pdf_edit_text_snapshot_layout(after_snap),
+                              ex_label),
+                      "%s: rejected edits leave all D2 text records/offsets "
+                      "unchanged", ex_label);
+                check(ex_layout != NULL &&
+                          layout_logical_text(ex_layout, text, sizeof(text), 0) &&
+                          strcmp(text, "After image text") == 0,
+                      "%s: trailing text remains unchanged after rejections",
+                      ex_label);
+
+                qw_pdf_edit_text_snapshot_release(ex_snap);
+                qw_pdf_edit_text_snapshot_release(after_snap);
+                if (base_out.buffer.data != NULL) {
+                    qw_buffer_free(&base_out.buffer);
+                }
+                if (after_out.buffer.data != NULL) {
+                    qw_buffer_free(&after_out.buffer);
+                }
+                qw_pdf_edit_close(edit);
+                edit = NULL;
+            }
+            free(input);
+            input = NULL;
+        }
+    }
+}
+
 int main(void) {
     test_replace_single_draw();
     test_delete_draw();
@@ -3213,6 +3622,7 @@ int main(void) {
     test_failures_and_isolation();
     test_unsupported_contracts();
     test_extra_shapes();
+    test_one_char_resource_names();
     if (failures != 0) {
         fprintf(stderr, "pdf_edit_d3_test: %d failure(s)\n", failures);
         return 1;

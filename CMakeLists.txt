@@ -379,6 +379,20 @@ if(BUILD_TESTING)
             QW_PDF_EDIT_TEXT_SIMPLE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/simple-tounicode.pdf"
             QW_PDF_EDIT_TEXT_RFC="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/real/pdf/rfc2616.pdf")
         add_test(NAME quirewise_pdf_edit_d3 COMMAND quirewise_pdf_edit_d3_test)
+
+        add_executable(quirewise_pdf_edit_project_test
+            tests/pdf_edit_project_test.c)
+        target_compile_features(quirewise_pdf_edit_project_test PRIVATE c_std_11)
+        target_link_libraries(quirewise_pdf_edit_project_test
+            PRIVATE Quirewise::PdfEdit)
+        target_compile_definitions(quirewise_pdf_edit_project_test PRIVATE
+            QW_PDF_EDIT_TEXT_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit"
+            QW_PDF_EDIT_TEXT_LAYOUT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/layout"
+            QW_PDF_EDIT_TEXT_VERTICAL_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/vertical"
+            QW_PDF_EDIT_TEXT_SIMPLE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/simple-tounicode.pdf"
+            QW_PDF_EDIT_TEXT_RFC="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/real/pdf/rfc2616.pdf")
+        add_test(NAME quirewise_pdf_edit_project
+            COMMAND quirewise_pdf_edit_project_test)
     endif()
 
     add_executable(quirewise_pdf_test tests/pdf_test.c)
@@ -799,12 +813,14 @@ if(QUIREWISE_BUILD_SHARED)
                 "    qw_pdf_edit_grayscale\n"
                 "    qw_pdf_edit_history_info\n"
                 "    qw_pdf_edit_open\n"
+                "    qw_pdf_edit_open_project\n"
                 "    qw_pdf_edit_page_count\n"
                 "    qw_pdf_edit_page_draw_count\n"
                 "    qw_pdf_edit_read_pixels\n"
                 "    qw_pdf_edit_redo\n"
                 "    qw_pdf_edit_replace_all_rgba8\n"
                 "    qw_pdf_edit_replace_draw_rgba8\n"
+                "    qw_pdf_edit_save_project\n"
                 "    qw_pdf_edit_set_history_limit\n"
                 "    qw_pdf_edit_text_font_map\n"
                 "    qw_pdf_edit_text_locate\n"
@@ -847,12 +863,14 @@ if(QUIREWISE_BUILD_SHARED)
                 "    qw_pdf_edit_grayscale;\n"
                 "    qw_pdf_edit_history_info;\n"
                 "    qw_pdf_edit_open;\n"
+                "    qw_pdf_edit_open_project;\n"
                 "    qw_pdf_edit_page_count;\n"
                 "    qw_pdf_edit_page_draw_count;\n"
                 "    qw_pdf_edit_read_pixels;\n"
                 "    qw_pdf_edit_redo;\n"
                 "    qw_pdf_edit_replace_all_rgba8;\n"
                 "    qw_pdf_edit_replace_draw_rgba8;\n"
+                "    qw_pdf_edit_save_project;\n"
                 "    qw_pdf_edit_set_history_limit;\n"
                 "    qw_pdf_edit_text_font_map;\n"
                 "    qw_pdf_edit_text_locate;\n"

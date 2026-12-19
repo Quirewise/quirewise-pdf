@@ -273,6 +273,132 @@ def text_inherited_resources():
     ]
     return build_pdf(objects)
 
+def form_inherited_resources():
+    """Self-authored direct Form XObject with no /Resources of its own.
+
+    The page owns an indirect resource dictionary (object 4) with the
+    Helvetica Font dict (object 6) and the Form (object 5). The Form's text
+    uses /F1; PDF-D2 must map that layout font via scope 1, reporting
+    resources_inherited=1, resources_object=4 and font_dict_object=6 rather
+    than falling back to an unresolved/ambiguous name lookup.
+    """
+    form_content = b"BT /F1 12 Tf 10 50 Td (FormInherited) Tj ET\n"
+    page_content = b"q /Fm0 Do Q\n"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] "
+        b"/Resources 4 0 R /Contents 7 0 R >>",
+        b"<< /Font << /F1 6 0 R >> /XObject << /Fm0 5 0 R >> >>",
+        stream_body(
+            b"<< /Type /XObject /Subtype /Form /BBox [0 0 200 100] "
+            b"/Length %d >>" % len(form_content), form_content),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
+        b"/Encoding /WinAnsiEncoding >>",
+        stream_body(b"<< /Length %d >>" % len(page_content), page_content),
+    ]
+    return build_pdf(objects)
+
+
+def form_nested_inherited_resources():
+    """Self-authored nested inherited-Resources Form fixture.
+
+    Page resources (object 4) map /F1 -> Helvetica (object 10) and /Fm0
+    (object 5). Fm0 owns resource dictionary 6 mapping /F1 -> Courier
+    (object 11) and /Fm1 (object 7). Fm1 has no /Resources and uses /F1 in
+    its text; by Form resource inheritance from its parent scope it must map
+    to Courier object 11 via scope 2 (resources_inherited=1,
+    resources_object=6), not ambiguous page resources or an unresolved name.
+    Objects 8/9 are unreferenced null placeholders so the reviewer's object
+    numbers (Helvetica 10, Courier 11) are preserved.
+    """
+    page_content = (b"BT /F1 12 Tf 10 150 Td (Page) Tj ET\n"
+                    b"q /Fm0 Do Q\n")
+    # Fm0 only invokes Fm1 (no text of its own). Fm1 has no /Resources and
+    # uses /F1, so its Courier font must be mapped via scope 2 inheriting
+    # Fm0's resource dictionary 6 (not via page resources / Helvetica 10).
+    outer_content = b"q /Fm1 Do Q\n"
+    inner_content = b"BT /F1 12 Tf 10 50 Td (Nested) Tj ET\n"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] "
+        b"/Resources 4 0 R /Contents 12 0 R >>",
+        b"<< /Font << /F1 10 0 R >> /XObject << /Fm0 5 0 R >> >>",
+        stream_body(
+            b"<< /Type /XObject /Subtype /Form /BBox [0 0 300 200] "
+            b"/Resources 6 0 R /Length %d >>" % len(outer_content),
+            outer_content),
+        b"<< /Font << /F1 11 0 R >> /XObject << /Fm1 7 0 R >> >>",
+        stream_body(
+            b"<< /Type /XObject /Subtype /Form /BBox [0 0 300 200] "
+            b"/Length %d >>" % len(inner_content), inner_content),
+        b"null",
+        b"null",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
+        b"/Encoding /WinAnsiEncoding >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier "
+        b"/Encoding /WinAnsiEncoding >>",
+        stream_body(b"<< /Length %d >>" % len(page_content), page_content),
+    ]
+    return build_pdf(objects)
+
+
+def one_char_image_name():
+    """Self-authored one-character image resource name + trailing text.
+
+    Two shared draws use `/X Do` (a one-character name, token length 2),
+    followed by a text object. COW grayscale/replace must keep the content
+    length and every following text-source offset unchanged by choosing a
+    fresh same-length one-character name; replace-all must rebind both draws
+    to one shared new image without touching the text bytes/offsets.
+    """
+    content = (b"q 16 0 0 16 10 50 cm /X Do Q "
+               b"q 16 0 0 16 40 50 cm /X Do Q "
+               b"BT /F1 12 Tf 10 80 Td (After image text) Tj ET\n")
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] "
+        b"/Resources 4 0 R /Contents 5 0 R >>",
+        b"<< /Font << /F1 6 0 R >> /XObject << /X 7 0 R >> >>",
+        stream_body(b"<< /Length %d >>" % len(content), content),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
+        b"/Encoding /WinAnsiEncoding >>",
+        image_body(16, 16, b"/DeviceRGB", rgb_samples(16, 16)),
+    ]
+    return build_pdf(objects)
+
+def one_char_image_name_exhausted():
+    """Self-authored one-character name space exhausted by resource entries.
+
+    All 62 regular one-character names (A-Za-z0-9) are already bound in the
+    XObject dictionary (to the shared image object), and the two shared draws
+    use /X Do. A same-length COW replacement has no fresh one-character name,
+    so grayscale/replace/replace-all must reject before mutation with
+    pdf/edit_resource_name_unavailable rather than falling back to a longer
+    name that would shift the following text offsets.
+    """
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    content = (b"q 16 0 0 16 10 50 cm /X Do Q "
+               b"q 16 0 0 16 40 50 cm /X Do Q "
+               b"BT /F1 12 Tf 10 80 Td (After image text) Tj ET\n")
+    entries = b" ".join((b"/" + name.encode("ascii") + b" 7 0 R")
+                        for name in alphabet)
+    resources = (b"<< /Font << /F1 6 0 R >> /XObject << " + entries + b" >> >>")
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] "
+        b"/Resources 4 0 R /Contents 5 0 R >>",
+        resources,
+        stream_body(b"<< /Length %d >>" % len(content), content),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
+        b"/Encoding /WinAnsiEncoding >>",
+        image_body(16, 16, b"/DeviceRGB", rgb_samples(16, 16)),
+    ]
+    return build_pdf(objects)
+
 
 FIXTURES = {
     "one-page-two-draws.pdf": one_page_two_draws,
@@ -283,6 +409,10 @@ FIXTURES = {
     "array-contents.pdf": array_contents,
     "text-array-contents.pdf": text_array_contents,
     "text-inherited-resources.pdf": text_inherited_resources,
+    "form-inherited-resources.pdf": form_inherited_resources,
+    "form-nested-inherited-resources.pdf": form_nested_inherited_resources,
+    "one-char-image-name.pdf": one_char_image_name,
+    "one-char-image-name-exhausted.pdf": one_char_image_name_exhausted,
 }
 
 
