@@ -37,6 +37,13 @@ int qw_pdf_open(QwSource *source, const QwLimits *limits, int repair_level,
                 const char *password, QwArena *arena,
                 QwPdfDocument **out_document, QwReport *report);
 
+#ifdef QW_PDF_EDIT_ENABLED
+/* Whole-document serializer over an already-open (possibly edited) document;
+ * borrows the document and leaves it open for the caller. */
+int qw_pdf_compose_write_document(QwPdfDocument *document, QwSink *sink,
+                                  QwReport *report);
+#endif
+
 /* PostScript calculator function (FunctionType 4) evaluation. */
 int qw_pdf_ps_evaluate(QwPdfDocument *document, QwPdfObj *function,
                        const double *inputs, size_t input_count,

@@ -85,6 +85,10 @@ QW_PDF_WRITE_LOCAL long qw_pdfw_add_image(QwPdfWriter *writer,
                                           const QwImage *image);
 QW_PDF_WRITE_LOCAL int qw_pdfw_page_add_image(QwPdfWPage *page, QwArena *arena,
                                               size_t image_id);
+QW_PDF_WRITE_LOCAL long qw_pdfw_add_rgba_image(QwPdfWriter *writer,
+                                               unsigned width,
+                                               unsigned height,
+                                               const uint8_t *rgba);
 
 
 #define QW_PDFW_PAGE_WIDTH 595.0
@@ -111,5 +115,27 @@ QW_PDF_WRITE_LOCAL int qw_pdfw_string(QwBuffer *out, const char *text,
 QW_PDF_WRITE_LOCAL int qw_pdfw_new_page(QwPdfWriter *writer);
 QW_PDF_WRITE_LOCAL int qw_pdfw_block(QwPdfWriter *writer, const QwBlock *block,
                                      double *y);
+
+/* Positioned PDF dialect helpers shared with pdf_ir.c. */
+QW_PDF_WRITE_LOCAL int qw_pdfw_document_write(
+    QwPdfWriter *writer, const QwDocument *document, QwPdfFont *embedded_font,
+    QwPdfFont *cjk_font, int have_subset,
+    const QwPdfFontSubset *font_subset, int have_cjk_subset,
+    const QwPdfFontSubset *cjk_subset, const QwPdfWGlyphs *cjk_glyphs,
+    int pdfa, int pdfa_part, QwSink *sink);
+QW_PDF_WRITE_LOCAL int qw_pdfw_positioned_text_check(
+    const char *text, size_t size, int *out_use_cjk, uint32_t *out_bad);
+QW_PDF_WRITE_LOCAL double qw_pdfw_positioned_text_width(const char *text,
+                                                        size_t size,
+                                                        double font_size);
+QW_PDF_WRITE_LOCAL void qw_pdfw_collect_positioned_text(const char *text,
+                                                        QwPdfWGlyphs *latin,
+                                                        QwPdfWGlyphs *cjk);
+QW_PDF_WRITE_LOCAL int qw_pdfw_draw_positioned_text(QwPdfWriter *writer,
+                                                    double x,
+                                                    double baseline_y,
+                                                    const char *text,
+                                                    size_t size,
+                                                    double font_size);
 
 #endif /* QW_PDF_WRITE_PRIVATE_H */

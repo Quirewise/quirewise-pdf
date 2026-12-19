@@ -678,6 +678,74 @@ QW_PDF_WRITE_LOCAL long qw_pdfw_add_image(QwPdfWriter *writer, const QwImage *im
     return (long)(writer->image_count - 1u);
 }
 
+/*
+ * Adds a fully opaque RGBA8 image (tight rows, R,G,B,A, top-down) as a raw
+ * DeviceRGB XObject. Used by the positioned PDF dialect; the alpha channel is
+ * validated by the caller and is not embedded. Identical pixel data is
+ * deduplicated so two placements of one resource share one XObject.
+ */
+QW_PDF_WRITE_LOCAL long qw_pdfw_add_rgba_image(QwPdfWriter *writer,
+                                                unsigned width,
+                                                unsigned height,
+                                                const uint8_t *rgba) {
+    QwPdfWImage decoded;
+    QwPdfWImage *grown;
+    uint8_t *rgb;
+    size_t pixels;
+    size_t index;
+    if (writer == NULL || rgba == NULL || width == 0u || height == 0u ||
+        (size_t)width > SIZE_MAX / 4u ||
+        (size_t)height > SIZE_MAX / ((size_t)width * 4u)) {
+        return -1;
+    }
+    pixels = (size_t)width * (size_t)height;
+    if (pixels > SIZE_MAX / 3u) {
+        return -1;
+    }
+    rgb = (uint8_t *)qw_arena_alloc(writer->arena, pixels * 3u, 1);
+    if (rgb == NULL) {
+        return -1;
+    }
+    for (index = 0u; index < pixels; index++) {
+        rgb[index * 3u] = rgba[index * 4u];
+        rgb[index * 3u + 1u] = rgba[index * 4u + 1u];
+        rgb[index * 3u + 2u] = rgba[index * 4u + 2u];
+    }
+    memset(&decoded, 0, sizeof(decoded));
+    decoded.data = rgb;
+    decoded.size = pixels * 3u;
+    decoded.width = width;
+    decoded.height = height;
+    decoded.bits = 8;
+    decoded.components = 3;
+    for (index = 0u; index < writer->image_count; index++) {
+        const QwPdfWImage *existing = &writer->images[index];
+        if (existing->size == decoded.size &&
+            existing->width == decoded.width &&
+            existing->height == decoded.height &&
+            existing->jpeg == 0 && existing->ccitt == 0 &&
+            existing->jbig2 == 0 && existing->bits == 8 &&
+            existing->components == 3 && existing->alpha_size == 0u &&
+            memcmp(existing->data, decoded.data, decoded.size) == 0) {
+            return (long)index;
+        }
+    }
+    grown = (QwPdfWImage *)qw_arena_alloc(
+        writer->arena, (writer->image_count + 1u) * sizeof(QwPdfWImage),
+        sizeof(void *));
+    if (grown == NULL) {
+        return -1;
+    }
+    if (writer->image_count > 0u) {
+        memcpy(grown, writer->images,
+               writer->image_count * sizeof(QwPdfWImage));
+    }
+    grown[writer->image_count] = decoded;
+    writer->images = grown;
+    writer->image_count++;
+    return (long)(writer->image_count - 1u);
+}
+
 QW_PDF_WRITE_LOCAL int qw_pdfw_page_add_image(QwPdfWPage *page, QwArena *arena,
                                   size_t image_id) {
     size_t *grown;

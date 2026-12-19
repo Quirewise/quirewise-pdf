@@ -1,6 +1,7 @@
 /* PDF writer round-trip test over a hand-built Flow document. */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "quirewise/core/core.h"
@@ -186,6 +187,74 @@ static int buffer_contains(const QwBuffer *buffer, const char *needle) {
     return 0;
 }
 
+typedef struct QwTestTextOp {
+    double x;
+    double y;
+    char text[512];
+    size_t text_size;
+} QwTestTextOp;
+
+/* Collects the uncompressed `BT ... Td (...) Tj ET` operations the writer
+ * emits. Test text deliberately avoids PDF string escapes and parentheses. */
+static size_t collect_text_ops(const QwBuffer *pdf, QwTestTextOp *ops,
+                               size_t capacity) {
+    char *copy;
+    const char *cursor;
+    size_t count = 0;
+    if (pdf == NULL || ops == NULL || capacity == 0) {
+        return 0;
+    }
+    copy = (char *)malloc(pdf->size + 1u);
+    if (copy == NULL) {
+        return 0;
+    }
+    memcpy(copy, pdf->data, pdf->size);
+    copy[pdf->size] = '\0';
+    cursor = copy;
+    while (count < capacity) {
+        const char *bt = strstr(cursor, "BT /F");
+        const char *tf;
+        const char *td;
+        const char *start;
+        const char *close;
+        double x;
+        double y;
+        size_t length;
+        if (bt == NULL) {
+            break;
+        }
+        tf = strstr(bt, "Tf ");
+        td = tf != NULL ? strstr(tf, " Td (") : NULL;
+        if (tf == NULL || td == NULL ||
+            sscanf(tf + 3, "%lf %lf Td (", &x, &y) != 2) {
+            cursor = bt + 5;
+            continue;
+        }
+        start = td + 5;
+        close = strstr(start, ") Tj ET");
+        if (close == NULL) {
+            break;
+        }
+        length = (size_t)(close - start);
+        if (length >= sizeof(ops[count].text)) {
+            length = sizeof(ops[count].text) - 1u;
+        }
+        memcpy(ops[count].text, start, length);
+        ops[count].text[length] = '\0';
+        ops[count].text_size = length;
+        ops[count].x = x;
+        ops[count].y = y;
+        count++;
+        cursor = close + 7;
+    }
+    free(copy);
+    return count;
+}
+
+static int is_bullet_op(const QwTestTextOp *op) {
+    return op->text_size == 1u && (unsigned char)op->text[0] == 0x95u;
+}
+
 static int collect_fixed_text(const QwFixedView *fixed, char *buffer,
                               size_t capacity) {
     size_t used = 0;
@@ -344,6 +413,261 @@ static void check_passthrough(void) {
     qw_document_free(document);
 }
 
+/*
+ * An explicit PDF/A profile must never hand back the input bytes unchanged.
+ * The raw-source compatibility path keeps working without a profile, and the
+ * Flow writer still generates a real PDF/A when the caller asks for it.
+ */
+static void check_passthrough_profiles(void) {
+    const char *profiles[] = {"pdf/a-1b", "pdf/a-2b", "pdf/a-3b"};
+    QwReadOptions read_options;
+    QwSource source;
+    QwSource file_source;
+    QwBuffer source_bytes;
+    QwDocument *document = NULL;
+    QwError error;
+    size_t index;
+    int status;
+
+    qw_error_clear(&error);
+    qw_read_options_init(&read_options);
+    read_options.format_hint = "pdf";
+    read_options.view_hints =
+        QW_VIEW_MASK(QW_VIEW_FIXED) | QW_VIEW_MASK(QW_VIEW_FLOW);
+    CHECK(qw_source_file(QW_PDF_PASSTHROUGH_FIXTURE, &source, &error) ==
+          QW_STATUS_OK);
+    CHECK(qw_read(&source, &read_options, &document, NULL) == QW_STATUS_OK);
+    qw_source_close(&source);
+    CHECK(document != NULL);
+    if (document == NULL) {
+        return;
+    }
+    qw_buffer_init(&source_bytes);
+    qw_error_clear(&error);
+    CHECK(qw_source_file(QW_PDF_PASSTHROUGH_FIXTURE, &file_source, &error) ==
+          QW_STATUS_OK);
+    CHECK(qw_source_read_all(&file_source, &source_bytes, NULL, &error) ==
+          QW_STATUS_OK);
+    qw_source_close(&file_source);
+    for (index = 0; index < 3u; index++) {
+        QwBuffer output;
+        QwSink sink;
+        QwReport *report = qw_report_create();
+        QwWriteOptions options;
+        const QwError *error_out;
+        qw_buffer_init(&output);
+        qw_write_options_init(&options);
+        options.profile = profiles[index];
+        options.view = -1; /* the CLI's default: raw/Fixed passthrough path */
+        CHECK(report != NULL);
+        CHECK(qw_sink_memory(&output, &sink) == QW_STATUS_OK);
+        status = qw_write(document, "pdf", &options, &sink, report);
+        qw_sink_close(&sink);
+        CHECK(status == QW_STATUS_ERR_UNSUPPORTED);
+        CHECK(output.size == 0u);
+        error_out = qw_report_error(report);
+        CHECK(error_out != NULL);
+        if (error_out != NULL) {
+            CHECK(error_out->status == QW_STATUS_ERR_UNSUPPORTED);
+            CHECK(strcmp(error_out->code,
+                         "pdf/pdfa_passthrough_unsupported") == 0);
+            CHECK(strstr(error_out->message, "PDF/A") != NULL);
+        }
+        qw_report_destroy(report);
+        qw_buffer_free(&output);
+    }
+    /* The explicit Fixed view takes the same raw passthrough predicate. */
+    {
+        QwBuffer output;
+        QwSink sink;
+        QwReport *report = qw_report_create();
+        QwWriteOptions options;
+        qw_buffer_init(&output);
+        qw_write_options_init(&options);
+        options.profile = "pdf/a-2b";
+        options.view = QW_VIEW_FIXED;
+        CHECK(qw_sink_memory(&output, &sink) == QW_STATUS_OK);
+        status = qw_write(document, "pdf", &options, &sink, report);
+        qw_sink_close(&sink);
+        CHECK(status == QW_STATUS_ERR_UNSUPPORTED);
+        CHECK(output.size == 0u);
+        qw_report_destroy(report);
+        qw_buffer_free(&output);
+    }
+    /* Default passthrough stays byte-identical, with and without an explicit
+     * Fixed view. */
+    {
+        QwBuffer output;
+        QwSink sink;
+        QwWriteOptions options;
+        qw_buffer_init(&output);
+        qw_write_options_init(&options);
+        options.view = QW_VIEW_FIXED;
+        CHECK(qw_sink_memory(&output, &sink) == QW_STATUS_OK);
+        status = qw_write(document, "pdf", &options, &sink, NULL);
+        qw_sink_close(&sink);
+        CHECK(status == QW_STATUS_OK);
+        CHECK(output.size == source_bytes.size);
+        CHECK(output.size == 0u ||
+              memcmp(output.data, source_bytes.data, output.size) == 0);
+        qw_buffer_free(&output);
+    }
+    /* Flow PDF/A generation is not gated by the raw passthrough guard. */
+    {
+        QwBuffer output;
+        QwSink sink;
+        QwReport *report = qw_report_create();
+        QwWriteOptions options;
+        qw_buffer_init(&output);
+        qw_write_options_init(&options);
+        options.profile = "pdf/a-2b";
+        options.view = QW_VIEW_FLOW;
+        CHECK(qw_sink_memory(&output, &sink) == QW_STATUS_OK);
+        status = qw_write(document, "pdf", &options, &sink, report);
+        qw_sink_close(&sink);
+        CHECK(status == QW_STATUS_OK);
+        CHECK(output.size > 0u);
+        CHECK(output.size != source_bytes.size ||
+              memcmp(output.data, source_bytes.data, output.size) != 0);
+        CHECK(buffer_contains(&output, "/OutputIntents"));
+        CHECK(buffer_contains(&output, "/Metadata"));
+        CHECK(buffer_contains(&output, "/FontFile2"));
+        qw_report_destroy(report);
+        qw_buffer_free(&output);
+    }
+    qw_buffer_free(&source_bytes);
+    qw_document_free(document);
+}
+
+static QwDocument *build_list_document(void) {
+    QwError error;
+    QwDocumentBuilder *builder;
+    QwSection *section;
+    QwBlock *block;
+    qw_error_clear(&error);
+    builder = qw_document_builder_create(&error);
+    if (builder == NULL) {
+        return NULL;
+    }
+    qw_document_builder_set_fingerprint(builder, "sha256:source",
+                                        "sha256:options");
+    qw_document_builder_set_source(builder, "md", 64, "list.md");
+    section = qw_builder_add_flow_section(builder);
+    block = qw_flow_section_add_block(section, QW_BLOCK_LIST);
+    block->list.kind = QW_LIST_UNORDERED;
+    block->list.level = 1;
+    add_run(builder, block,
+            "Alpha beta gamma delta epsilon zeta eta theta iota kappa "
+            "lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi "
+            "omega alpha beta gamma delta epsilon zeta eta theta iota kappa "
+            "lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi "
+            "omega");
+    block = qw_flow_section_add_block(section, QW_BLOCK_LIST);
+    block->list.kind = QW_LIST_UNORDERED;
+    block->list.level = 1;
+    add_run(builder, block, "Second item");
+    return qw_document_builder_finish(builder, &error);
+}
+
+/*
+ * Marker and body share the first body baseline; the body starts at the
+ * hanging indent on every line (including the first one), and the second
+ * item is below the first. Regression for the pre-M2 state where the body
+ * reused a stale paragraph cursor (x=72 on the first line) and the marker
+ * was drawn 11pt below the body baseline.
+ */
+static void check_list_geometry(void) {
+    QwDocument *document = build_list_document();
+    QwBuffer output;
+    QwTestTextOp ops[128];
+    size_t op_count;
+    size_t index;
+    size_t line_count = 0;
+    size_t bullet_lines = 0;
+    double item1_y = 0.0;
+    double item2_y = 0.0;
+    int saw_second_item = 0;
+    int status = 0;
+    CHECK(document != NULL);
+    if (document == NULL) {
+        return;
+    }
+    output = write_pdf(document, &status);
+    CHECK(status == QW_STATUS_OK);
+    op_count = collect_text_ops(&output, ops, sizeof(ops) / sizeof(ops[0]));
+    CHECK(op_count > 4u);
+    /* The writer emits one BT/Tj operation per word; group operations that
+     * share a baseline into lines and inspect each line's left and body
+     * starts. */
+    index = 0;
+    while (index < op_count) {
+        size_t end = index;
+        size_t bullets = 0;
+        size_t body_count = 0;
+        double min_body_x = 100000.0;
+        char body_text[1024];
+        size_t body_used = 0;
+        body_text[0] = '\0';
+        while (end < op_count &&
+               ops[end].y > ops[index].y - 0.005 &&
+               ops[end].y < ops[index].y + 0.005) {
+            if (is_bullet_op(&ops[end])) {
+                bullets++;
+                CHECK(ops[end].x == 72.0);
+            } else if (ops[end].text_size == 1u &&
+                       ops[end].text[0] == ' ') {
+                /* Explicit inter-word spacing uses its own text operation. */
+            } else {
+                size_t length = ops[end].text_size;
+                CHECK(ops[end].x >= 88.0);
+                if (ops[end].x < min_body_x) {
+                    min_body_x = ops[end].x;
+                }
+                if (body_used + length + 2u < sizeof(body_text)) {
+                    if (body_used > 0u) {
+                        body_text[body_used++] = ' ';
+                    }
+                    memcpy(body_text + body_used, ops[end].text, length);
+                    body_used += length;
+                    body_text[body_used] = '\0';
+                }
+                body_count++;
+            }
+            end++;
+        }
+        CHECK(body_count > 0u);
+        CHECK(min_body_x == 88.0);
+        if (bullets > 0u) {
+            CHECK(bullets == 1u);
+            CHECK(is_bullet_op(&ops[index]));
+            if (bullet_lines == 0u) {
+                CHECK(strncmp(body_text, "Alpha", 5u) == 0);
+                item1_y = ops[index].y;
+            } else if (bullet_lines == 1u) {
+                CHECK(strcmp(body_text, "Second item") == 0);
+                item2_y = ops[index].y;
+                saw_second_item = 1;
+            } else {
+                CHECK(0);
+            }
+            bullet_lines++;
+        } else {
+            /* Only the wrapped continuation lines of the first item may
+             * exist without a marker. */
+            CHECK(bullet_lines == 1u);
+            CHECK(!saw_second_item);
+        }
+        line_count++;
+        index = end;
+    }
+    CHECK(bullet_lines == 2u);
+    CHECK(line_count >= 3u); /* first item wraps, second item follows */
+    CHECK(saw_second_item);
+    CHECK(item1_y > item2_y);
+    qw_buffer_free(&output);
+    qw_document_free(document);
+}
+
 static QwDocument *build_pdfa_document(const char *text) {
     QwError error;
     QwDocumentBuilder *builder;
@@ -469,12 +793,14 @@ int main(void) {
     qw_error_clear(&error);
     CHECK(quirewise_pdf_register(&error) == QW_STATUS_OK);
     check_passthrough();
+    check_passthrough_profiles();
     document = build_document();
     CHECK(document != NULL);
     if (document != NULL) {
         check_roundtrip(document);
         qw_document_free(document);
     }
+    check_list_geometry();
     check_pdfa();
     check_soft_masks();
     if (g_failures != 0) {

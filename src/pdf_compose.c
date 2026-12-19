@@ -266,6 +266,7 @@ typedef struct QwPdfcState {
     size_t info_number;
     QwReport *report;
     int warned_structure;
+    int borrow_docs; /* serializer over an existing document: do not close docs */
 } QwPdfcState;
 
 static int qw_pdfc_reserve(QwPdfcState *state, size_t capacity) {
@@ -319,8 +320,9 @@ static int qw_pdfc_include_structure(QwPdfcState *state) {
     state->warned_structure = 1;
     return qw_report_add_warning(
         state->report, "pdf/compose_structure_dropped",
-        "outlines, form fields and tagged structure are not copied by merge "
-        "or split; page content is preserved",
+        "outlines, form fields and tagged structure are not copied by "
+        "composition (merge, split or edit); page content and reachable "
+        "page-level objects are preserved",
         NULL);
 }
 
@@ -470,7 +472,10 @@ static int qw_pdfc_dict_body(QwPdfcState *state, size_t doc_index,
     return qw_pdfc_puts(out, "\n>>");
 }
 
-/* Raw stream bytes without copying: /Length when usable, else scan. */
+/* Raw stream bytes without copying: /Length when usable, else scan. A stream
+ * created in memory by the editor has stream_offset == 0 and its unfiltered
+ * payload in stream_data; original parsed streams always have a nonzero file
+ * offset and keep their original raw/filtered bytes. */
 static int qw_pdfc_stream_bytes(QwPdfcState *state, QwPdfDocument *document,
                                 QwPdfObj *stream, const uint8_t **data,
                                 size_t *size) {
@@ -478,6 +483,11 @@ static int qw_pdfc_stream_bytes(QwPdfcState *state, QwPdfDocument *document,
         qw_pdf_stream_dict_get(document, stream, "Length");
     size_t length = 0u;
     (void)state;
+    if (stream->stream_offset == 0u && stream->stream_decoded) {
+        *data = stream->stream_data;
+        *size = stream->stream_size;
+        return QW_STATUS_OK;
+    }
     if (length_object != NULL && length_object->kind == QW_PDF_INT &&
         length_object->value.integer >= 0) {
         length = (size_t)length_object->value.integer;
@@ -522,12 +532,14 @@ static int qw_pdfc_stream(QwPdfcState *state, size_t doc_index,
     size_t size = 0u;
     size_t i;
     int status;
+    int fresh;
     if (document == NULL) {
         return QW_STATUS_ERR_INTERNAL;
     }
     if (document->crypt.active) {
         return QW_STATUS_ERR_SECURITY;
     }
+    fresh = stream->stream_offset == 0u && stream->stream_decoded;
     status = qw_pdfc_stream_bytes(state, document, stream, &data, &size);
     if (status != QW_STATUS_OK) {
         return status;
@@ -536,6 +548,10 @@ static int qw_pdfc_stream(QwPdfcState *state, size_t doc_index,
     for (i = 0; status == QW_STATUS_OK && i < stream->stream_dict.count; i++) {
         const char *key = stream->stream_dict.entries[i].key;
         if (key != NULL && strcmp(key, "Length") == 0) {
+            continue;
+        }
+        if (fresh && key != NULL &&
+            (strcmp(key, "Filter") == 0 || strcmp(key, "DecodeParms") == 0)) {
             continue;
         }
         status = qw_pdfc_puts(out, "\n");
@@ -553,7 +569,7 @@ static int qw_pdfc_stream(QwPdfcState *state, size_t doc_index,
     if (status == QW_STATUS_OK) {
         status = qw_pdfc_printf(out, "\n/Length %zu\n>>\nstream\n", size);
     }
-    if (status == QW_STATUS_OK) {
+    if (status == QW_STATUS_OK && size > 0u) {
         status = qw_buffer_append(out, data, size);
     }
     if (status == QW_STATUS_OK) {
@@ -840,8 +856,10 @@ static void qw_pdfc_init_state(QwPdfcState *state, QwArena *arena,
 
 static void qw_pdfc_free_state(QwPdfcState *state) {
     size_t i;
-    for (i = 0; i < state->doc_count; i++) {
-        qw_pdf_close(state->docs[i]);
+    if (!state->borrow_docs) {
+        for (i = 0; i < state->doc_count; i++) {
+            qw_pdf_close(state->docs[i]);
+        }
     }
     for (i = 0; i < state->object_capacity; i++) {
         qw_buffer_free(&state->bodies[i]);
@@ -1009,7 +1027,8 @@ static int qw_pdfc_plan(QwPdfcState *state) {
                 : NULL;
         if (first->root != NULL &&
             (qw_pdf_dict_get(first, first->root, "Outlines") != NULL ||
-             qw_pdf_dict_get(first, first->root, "AcroForm") != NULL)) {
+             qw_pdf_dict_get(first, first->root, "AcroForm") != NULL ||
+             qw_pdf_dict_get(first, first->root, "StructTreeRoot") != NULL)) {
             status = qw_pdfc_include_structure(state);
             if (status != QW_STATUS_OK) {
                 return status;
@@ -1220,3 +1239,64 @@ QwStatus qw_pdf_split(const char *utf8_path, size_t first_page, size_t last_page
     qw_arena_destroy(arena);
     return status;
 }
+
+#ifdef QW_PDF_EDIT_ENABLED
+/*
+ * Whole-document serializer for an already-open (and possibly edited) parsed
+ * document. Reuses the composition pipeline, renumbering every reachable
+ * object deterministically; original parsed objects keep their raw streams,
+ * while newly created unfiltered stream objects (stream_offset == 0,
+ * stream_decoded) are emitted from stream_data. The document is borrowed and
+ * is not closed here.
+ */
+int qw_pdf_compose_write_document(QwPdfDocument *document, QwSink *sink,
+                                  QwReport *report) {
+    QwPdfcState state;
+    QwBuffer out;
+    size_t page_index;
+    int status = QW_STATUS_OK;
+
+    if (document == NULL || sink == NULL) {
+        return QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    if (qw_pdf_page_count(document) == 0u) {
+        if (report != NULL) {
+            qw_report_add_error(report, QW_STATUS_ERR_FORMAT,
+                                "pdf/edit_no_pages",
+                                "the document has no pages to serialize");
+        }
+        return QW_STATUS_ERR_FORMAT;
+    }
+    qw_pdfc_init_state(&state, document->arena, report);
+    state.docs = (QwPdfDocument **)malloc(sizeof(QwPdfDocument *));
+    if (state.docs == NULL) {
+        return QW_STATUS_ERR_OUT_OF_MEMORY;
+    }
+    state.docs[0] = document;
+    state.doc_count = 1u;
+    state.borrow_docs = 1;
+    qw_buffer_init(&out);
+    for (page_index = 0; page_index < qw_pdf_page_count(document);
+         page_index++) {
+        status = qw_pdfc_add_page(&state, 0u, page_index);
+        if (status != QW_STATUS_OK) {
+            break;
+        }
+    }
+    if (status == QW_STATUS_OK) {
+        status = qw_pdfc_plan(&state);
+    }
+    if (status == QW_STATUS_OK) {
+        status = qw_pdfc_finish_objects(&state, &out);
+    }
+    if (status == QW_STATUS_OK) {
+        status = qw_pdfc_write_sink(sink, &out, report);
+    }
+    if (status == QW_STATUS_OK && report != NULL) {
+        qw_report_metrics(report)->pages = state.page_count;
+    }
+    qw_buffer_free(&out);
+    qw_pdfc_free_state(&state);
+    return status;
+}
+#endif /* QW_PDF_EDIT_ENABLED */

@@ -150,20 +150,25 @@ static int qw_pdfw_write_info(QwBuffer *out, const QwMetadata *metadata) {
     return QW_STATUS_OK;
 }
 
-int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
-                 const QwWriteOptions *options, QwSink *sink, QwReport *report) {
-    const QwFlowView *flow = qw_document_flow(document);
-    const QwMetadata *metadata = qw_document_metadata(document);
-    QwArena *arena;
-    QwPdfFont *embedded_font;
-    QwPdfFont *cjk_font;
-    QwPdfFontSubset font_subset;
-    QwPdfFontSubset cjk_subset;
-    QwPdfWGlyphs glyphs;
-    QwPdfWGlyphs cjk_glyphs;
-    int have_subset = 0;
-    int have_cjk_subset = 0;
-    QwPdfWriter writer;
+/*
+ * Shared document assembler for the Flow writer and the positioned PDF
+ * dialect writer. The caller has already created every page, embedded or
+ * decoded the images and chosen the font subsets; this function numbers
+ * objects, emits fonts/images/metadata/info/xref and writes the file once.
+ * It frees only its own buffers; writer pages, subsets and fonts stay with
+ * the caller's cleanup path.
+ */
+int qw_pdfw_document_write(QwPdfWriter *writer, const QwDocument *document,
+                           QwPdfFont *embedded_font, QwPdfFont *cjk_font,
+                           int have_subset,
+                           const QwPdfFontSubset *font_subset,
+                           int have_cjk_subset,
+                           const QwPdfFontSubset *cjk_subset,
+                           const QwPdfWGlyphs *cjk_glyphs, int pdfa,
+                           int pdfa_part, QwSink *sink) {
+    QwArena *arena = writer->arena;
+    const QwMetadata *metadata =
+        document != NULL ? qw_document_metadata(document) : NULL;
     QwBuffer out;
     size_t base;
     size_t page_objects;
@@ -179,146 +184,25 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
     size_t *offsets;
     size_t i;
     int status = QW_STATUS_OK;
-
-    int pdfa = 0;
-    int pdfa_part = 2;
     size_t pdfa_start = 0u;
     size_t metadata_object = 0u;
     size_t icc_object = 0u;
     size_t intent_object = 0u;
-    (void)provider;
-    if (options != NULL && options->profile != NULL) {
-        if (strcmp(options->profile, "pdf/a-1b") != 0 &&
-            strcmp(options->profile, "pdf/a-2b") != 0 &&
-            strcmp(options->profile, "pdf/a-3b") != 0) {
-            if (report != NULL) {
-                qw_report_add_error(
-                    report, QW_STATUS_ERR_UNSUPPORTED,
-                    "pdf/profile_unsupported",
-                    "only PDF/A-1b, PDF/A-2b and PDF/A-3b output are "
-                    "implemented");
-            }
-            return QW_STATUS_ERR_UNSUPPORTED;
-        }
-        pdfa = 1;
-        pdfa_part = strcmp(options->profile, "pdf/a-3b") == 0   ? 3
-                    : strcmp(options->profile, "pdf/a-2b") == 0 ? 2
-                                                                : 1;
-    }
-    if (document != NULL && sink != NULL &&
-        (options == NULL || options->view < 0 ||
-         options->view == QW_VIEW_FIXED)) {
-        const uint8_t *raw = NULL;
-        size_t raw_size = 0u;
-        if (qw_document_raw_source(document, &raw, &raw_size) && raw_size > 0u) {
-            status = qw_sink_write_all(sink, raw, raw_size);
-            if (status == QW_STATUS_OK && report != NULL) {
-                qw_report_metrics(report)->bytes_written = raw_size;
-            }
-            return status;
-        }
-    }
-    if (flow == NULL) {
-        return QW_STATUS_ERR_UNSUPPORTED;
-    }
-    arena = qw_arena_create(8192);
-    if (arena == NULL) {
-        return QW_STATUS_ERR_OUT_OF_MEMORY;
-    }
-    memset(&font_subset, 0, sizeof(font_subset));
-    memset(&cjk_subset, 0, sizeof(cjk_subset));
-    memset(&glyphs, 0, sizeof(glyphs));
-    memset(&cjk_glyphs, 0, sizeof(cjk_glyphs));
-    memset(&writer, 0, sizeof(writer));
-    writer.arena = arena;
-    writer.report = report;
-    writer.pdfa = pdfa;
+
     qw_buffer_init(&out);
-    embedded_font = qw_pdfw_load_embedded_font();
-    qw_pdfw_embedded_font = embedded_font;
-    cjk_font = qw_pdfw_load_cjk_font();
-    qw_pdfw_cjk_font = cjk_font;
-    qw_pdfw_cjk_subset = NULL;
-    if (cjk_font != NULL) {
-        qw_pdfw_collect_cjk_flow(flow, &cjk_glyphs);
-        {
-            uint16_t fallback = qw_pdf_font_gid(cjk_font, '?');
-            if (fallback != 0u) {
-                qw_pdfw_add_glyph(&cjk_glyphs, fallback, '?');
-            }
-        }
-        if (cjk_glyphs.count > 0u &&
-            qw_pdf_font_subset(cjk_font, cjk_glyphs.gids,
-                               cjk_glyphs.codepoints, cjk_glyphs.count,
-                               &cjk_subset)) {
-            have_cjk_subset = 1;
-            qw_pdfw_cjk_subset = &cjk_subset;
-        }
-    }
-    if (embedded_font != NULL) {
-        qw_pdfw_collect_flow(flow, &glyphs);
-        {
-            uint16_t fallback = qw_pdf_font_gid(embedded_font, '?');
-            if (fallback != 0u) {
-                qw_pdfw_add_glyph(&glyphs, fallback, '?');
-            }
-        }
-        if (glyphs.count == 0u) {
-            qw_pdf_font_free(embedded_font);
-            embedded_font = NULL;
-        } else if (qw_pdf_font_subset(embedded_font, glyphs.gids,
-                                      glyphs.codepoints, glyphs.count,
-                                      &font_subset)) {
-            have_subset = 1;
-        }
-    }
-    qw_pdfw_glyphs_free(&glyphs);
-    qw_pdfw_embedded_font = embedded_font;
-    if (pdfa && qw_pdfw_flow_has_cjk(flow) &&
-        (cjk_font == NULL || cjk_glyphs.count == 0u)) {
-        if (report != NULL) {
-            qw_report_add_error(
-                report, QW_STATUS_ERR_UNSUPPORTED, "pdf/pdfa_font_unembedded",
-                "PDF/A output requires an embedded font; CJK text could not "
-                "be mapped to the embedded face");
-        }
-        status = QW_STATUS_ERR_UNSUPPORTED;
-        goto done;
-    }
     font_object_count =
-        (embedded_font != NULL || (cjk_font != NULL && cjk_glyphs.count > 0u))
+        (embedded_font != NULL || (cjk_font != NULL && cjk_glyphs->count > 0u))
             ? 18u
             : 9u;
-    if (qw_pdfw_new_page(&writer) != QW_STATUS_OK) {
-        status = QW_STATUS_ERR_OUT_OF_MEMORY;
-        goto done;
+    for (i = 0; i < writer->page_count; i++) {
+        annotation_count += writer->pages[i].link_count;
     }
-    {
-        double y = QW_PDFW_MARGIN;
-        size_t section_index;
-        for (section_index = 0; section_index < flow->section_count;
-             section_index++) {
-            const QwSection *section = &flow->sections[section_index];
-            size_t block_index;
-            for (block_index = 0; block_index < section->block_count;
-                 block_index++) {
-                if (qw_pdfw_block(&writer, &section->blocks[block_index], &y) !=
-                    QW_STATUS_OK) {
-                    status = QW_STATUS_ERR_OUT_OF_MEMORY;
-                    goto done;
-                }
-            }
-        }
-    }
-    for (i = 0; i < writer.page_count; i++) {
-        annotation_count += writer.pages[i].link_count;
-    }
-    page_objects = writer.page_count;
-    content_objects = writer.page_count;
+    page_objects = writer->page_count;
+    content_objects = writer->page_count;
     base = 3; /* 1 catalog, 2 pages tree */
-    image_objects = writer.image_count;
-    for (i = 0; i < writer.image_count; ++i) {
-        if (writer.images[i].alpha != NULL) ++image_objects;
+    image_objects = writer->image_count;
+    for (i = 0; i < writer->image_count; ++i) {
+        if (writer->images[i].alpha != NULL) ++image_objects;
     }
     image_start = base + page_objects + content_objects + font_object_count;
     if (pdfa) {
@@ -378,8 +262,8 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
         qw_pdfw_printf(&out,
                        "%lu 0 obj\n<< /Type /Page /Parent 2 0 R "
                        "/MediaBox [0 0 %.0f %.0f] /Resources << /Font << ",
-                       (unsigned long)page_number, writer.pages[i].width,
-                       writer.pages[i].height);
+                       (unsigned long)page_number, writer->pages[i].width,
+                       writer->pages[i].height);
         if (!pdfa) {
             for (j = 0; j < 7u; j++) {
                 qw_pdfw_printf(&out, "/F%lu %lu 0 R ",
@@ -393,16 +277,16 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
                            (unsigned long)(base + page_objects +
                                            content_objects + 9u));
         }
-        if (cjk_font != NULL && cjk_glyphs.count > 0u) {
+        if (cjk_font != NULL && cjk_glyphs->count > 0u) {
             qw_pdfw_printf(&out, "/F9 %lu 0 R ",
                            (unsigned long)(base + page_objects +
                                            content_objects + 13u));
         }
         qw_pdfw_printf(&out, ">>");
-        if (writer.pages[i].image_count > 0u) {
+        if (writer->pages[i].image_count > 0u) {
             qw_pdfw_puts(&out, " /XObject << ");
-            for (j = 0; j < writer.pages[i].image_count; j++) {
-                size_t image_id = writer.pages[i].image_ids[j];
+            for (j = 0; j < writer->pages[i].image_count; j++) {
+                size_t image_id = writer->pages[i].image_ids[j];
                 qw_pdfw_printf(&out, "/Im%lu %lu 0 R ",
                                (unsigned long)(image_id + 1u),
                                (unsigned long)(image_start + image_id));
@@ -412,11 +296,11 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
         qw_pdfw_printf(&out, " >> /Contents %lu 0 R",
                        (unsigned long)content_number);
         for (j = 0; j < i; j++) {
-            annot_number += writer.pages[j].link_count;
+            annot_number += writer->pages[j].link_count;
         }
-        if (writer.pages[i].link_count > 0) {
+        if (writer->pages[i].link_count > 0) {
             qw_pdfw_puts(&out, " /Annots [");
-            for (j = 0; j < writer.pages[i].link_count; j++) {
+            for (j = 0; j < writer->pages[i].link_count; j++) {
                 qw_pdfw_printf(&out, "%lu 0 R ",
                                (unsigned long)(annot_number + j));
             }
@@ -431,9 +315,9 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
         offsets[content_number] = out.size;
         qw_pdfw_printf(&out, "%lu 0 obj\n<< /Length %lu >>\nstream\n",
                        (unsigned long)content_number,
-                       (unsigned long)writer.pages[i].content.size);
-        qw_buffer_append(&out, writer.pages[i].content.data,
-                         writer.pages[i].content.size);
+                       (unsigned long)writer->pages[i].content.size);
+        qw_buffer_append(&out, writer->pages[i].content.data,
+                         writer->pages[i].content.size);
         qw_pdfw_puts(&out, "\nendstream\nendobj\n");
     }
     /* fonts: F1..F6 base-14 Type1, F7 non-embedded CJK Type0 + descendant */
@@ -443,7 +327,7 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
         if ((pdfa && i < 9u) ||
             (i >= 9u && i <= 12u && embedded_font == NULL) ||
             (i >= 13u &&
-             (cjk_font == NULL || cjk_glyphs.count == 0u))) {
+             (cjk_font == NULL || cjk_glyphs->count == 0u))) {
             qw_pdfw_printf(&out, "%lu 0 obj\nnull\nendobj\n",
                            (unsigned long)font_number);
             continue;
@@ -548,10 +432,10 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
         } else if (i == 11u) {
             size_t font_size = 0u;
             const uint8_t *font_data =
-                have_subset ? font_subset.data
+                have_subset ? font_subset->data
                             : qw_pdf_font_data(embedded_font, &font_size);
             if (have_subset) {
-                font_size = font_subset.size;
+                font_size = font_subset->size;
             }
             qw_pdfw_printf(&out,
                            "%lu 0 obj\n<< /Length %lu /Length1 %lu >>\n"
@@ -625,12 +509,12 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
                            "/CIDToGIDMap /Identity /DW 1000 /W [",
                            (unsigned long)font_number,
                            (unsigned long)(font_number + 1u));
-            for (glyph_index = 0; glyph_index < cjk_glyphs.count;
+            for (glyph_index = 0; glyph_index < cjk_glyphs->count;
                  glyph_index++) {
-                uint16_t gid = cjk_glyphs.gids[glyph_index];
+                uint16_t gid = cjk_glyphs->gids[glyph_index];
                 unsigned advance = qw_pdf_font_advance(cjk_font, gid);
                 if (have_cjk_subset) {
-                    gid = cjk_subset.map[gid];
+                    gid = cjk_subset->map[gid];
                 }
                 qw_pdfw_printf(&out, "%u [%u] ", (unsigned)gid, advance);
             }
@@ -657,10 +541,10 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
         } else if (i == 16u) {
             size_t font_size = 0u;
             const uint8_t *font_data =
-                have_cjk_subset ? cjk_subset.data
+                have_cjk_subset ? cjk_subset->data
                                 : qw_pdf_font_data(cjk_font, &font_size);
             if (have_cjk_subset) {
-                font_size = cjk_subset.size;
+                font_size = cjk_subset->size;
             }
             qw_pdfw_printf(&out,
                            "%lu 0 obj\n<< /Length %lu /Length1 %lu >>\n"
@@ -689,15 +573,15 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
                          "1 begincodespacerange\n<0000> <FFFF>\n"
                          "endcodespacerange\n");
             qw_pdfw_printf(&cmap, "%lu beginbfchar\n",
-                           (unsigned long)cjk_glyphs.count);
-            for (glyph_index = 0; glyph_index < cjk_glyphs.count;
+                           (unsigned long)cjk_glyphs->count);
+            for (glyph_index = 0; glyph_index < cjk_glyphs->count;
                  glyph_index++) {
-                uint16_t gid = cjk_glyphs.gids[glyph_index];
+                uint16_t gid = cjk_glyphs->gids[glyph_index];
                 if (have_cjk_subset) {
-                    gid = cjk_subset.map[gid];
+                    gid = cjk_subset->map[gid];
                 }
                 qw_pdfw_printf(&cmap, "<%04X> <%04X>\n", (unsigned)gid,
-                               cjk_glyphs.codepoints[glyph_index]);
+                               cjk_glyphs->codepoints[glyph_index]);
             }
             qw_pdfw_puts(&cmap,
                          "endbfchar\nendcmap CMapName currentdict /CMap "
@@ -714,9 +598,9 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
     /* image XObjects */
     /* Reserve the contiguous image IDs used by page resources. Soft masks
      * are indirect objects after that range and have no page resource name. */
-    next_mask = image_start + writer.image_count;
-    for (i = 0; i < writer.image_count; i++) {
-        const QwPdfWImage *image = &writer.images[i];
+    next_mask = image_start + writer->image_count;
+    for (i = 0; i < writer->image_count; i++) {
+        const QwPdfWImage *image = &writer->images[i];
         size_t image_number = image_start + i;
         offsets[image_number] = out.size;
         if (image->ccitt) {
@@ -862,12 +746,12 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
     /* link annotations */
     for (i = 0; i < page_objects; i++) {
         size_t j;
-        for (j = 0; j < writer.pages[i].link_count; j++) {
-            const QwPdfWLink *link = &writer.pages[i].links[j];
+        for (j = 0; j < writer->pages[i].link_count; j++) {
+            const QwPdfWLink *link = &writer->pages[i].links[j];
             size_t number = annotation_start;
             size_t k;
             for (k = 0; k < i; k++) {
-                number += writer.pages[k].link_count;
+                number += writer->pages[k].link_count;
             }
             number += j;
             offsets[number] = out.size;
@@ -924,10 +808,169 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
     status = qw_sink_write_all(sink, out.data, out.size);
 
 done:
+    qw_buffer_free(&out);
+    return status;
+}
+
+int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
+                 const QwWriteOptions *options, QwSink *sink, QwReport *report) {
+    const QwFlowView *flow = qw_document_flow(document);
+    QwArena *arena;
+    QwPdfFont *embedded_font;
+    QwPdfFont *cjk_font;
+    QwPdfFontSubset font_subset;
+    QwPdfFontSubset cjk_subset;
+    QwPdfWGlyphs glyphs;
+    QwPdfWGlyphs cjk_glyphs;
+    int have_subset = 0;
+    int have_cjk_subset = 0;
+    QwPdfWriter writer;
+    size_t i;
+    int status = QW_STATUS_OK;
+
+    int pdfa = 0;
+    int pdfa_part = 2;
+    (void)provider;
+    if (options != NULL && options->profile != NULL) {
+        if (strcmp(options->profile, "pdf/a-1b") != 0 &&
+            strcmp(options->profile, "pdf/a-2b") != 0 &&
+            strcmp(options->profile, "pdf/a-3b") != 0) {
+            if (report != NULL) {
+                qw_report_add_error(
+                    report, QW_STATUS_ERR_UNSUPPORTED,
+                    "pdf/profile_unsupported",
+                    "only PDF/A-1b, PDF/A-2b and PDF/A-3b output are "
+                    "implemented");
+            }
+            return QW_STATUS_ERR_UNSUPPORTED;
+        }
+        pdfa = 1;
+        pdfa_part = strcmp(options->profile, "pdf/a-3b") == 0   ? 3
+                    : strcmp(options->profile, "pdf/a-2b") == 0 ? 2
+                                                                : 1;
+    }
+    if (document != NULL && sink != NULL &&
+        (options == NULL || options->view < 0 ||
+         options->view == QW_VIEW_FIXED)) {
+        const uint8_t *raw = NULL;
+        size_t raw_size = 0u;
+        if (qw_document_raw_source(document, &raw, &raw_size) && raw_size > 0u) {
+            if (pdfa) {
+                /* A raw/Fixed write is byte-for-byte passthrough. Returning
+                 * the source when the caller asked for PDF/A would claim a
+                 * conformance the bytes do not have; require a real Flow
+                 * regeneration instead. */
+                if (report != NULL) {
+                    qw_report_add_error(
+                        report, QW_STATUS_ERR_UNSUPPORTED,
+                        "pdf/pdfa_passthrough_unsupported",
+                        "PDF/A output cannot pass through an unmodified PDF "
+                        "source; generate the requested profile from the Flow "
+                        "view");
+                }
+                return QW_STATUS_ERR_UNSUPPORTED;
+            }
+            status = qw_sink_write_all(sink, raw, raw_size);
+            if (status == QW_STATUS_OK && report != NULL) {
+                qw_report_metrics(report)->bytes_written = raw_size;
+            }
+            return status;
+        }
+    }
+    if (flow == NULL) {
+        return QW_STATUS_ERR_UNSUPPORTED;
+    }
+    arena = qw_arena_create(8192);
+    if (arena == NULL) {
+        return QW_STATUS_ERR_OUT_OF_MEMORY;
+    }
+    memset(&font_subset, 0, sizeof(font_subset));
+    memset(&cjk_subset, 0, sizeof(cjk_subset));
+    memset(&glyphs, 0, sizeof(glyphs));
+    memset(&cjk_glyphs, 0, sizeof(cjk_glyphs));
+    memset(&writer, 0, sizeof(writer));
+    writer.arena = arena;
+    writer.report = report;
+    writer.pdfa = pdfa;
+    embedded_font = qw_pdfw_load_embedded_font();
+    qw_pdfw_embedded_font = embedded_font;
+    cjk_font = qw_pdfw_load_cjk_font();
+    qw_pdfw_cjk_font = cjk_font;
+    qw_pdfw_cjk_subset = NULL;
+    if (cjk_font != NULL) {
+        qw_pdfw_collect_cjk_flow(flow, &cjk_glyphs);
+        {
+            uint16_t fallback = qw_pdf_font_gid(cjk_font, '?');
+            if (fallback != 0u) {
+                qw_pdfw_add_glyph(&cjk_glyphs, fallback, '?');
+            }
+        }
+        if (cjk_glyphs.count > 0u &&
+            qw_pdf_font_subset(cjk_font, cjk_glyphs.gids,
+                               cjk_glyphs.codepoints, cjk_glyphs.count,
+                               &cjk_subset)) {
+            have_cjk_subset = 1;
+            qw_pdfw_cjk_subset = &cjk_subset;
+        }
+    }
+    if (embedded_font != NULL) {
+        qw_pdfw_collect_flow(flow, &glyphs);
+        {
+            uint16_t fallback = qw_pdf_font_gid(embedded_font, '?');
+            if (fallback != 0u) {
+                qw_pdfw_add_glyph(&glyphs, fallback, '?');
+            }
+        }
+        if (glyphs.count == 0u) {
+            qw_pdf_font_free(embedded_font);
+            embedded_font = NULL;
+        } else if (qw_pdf_font_subset(embedded_font, glyphs.gids,
+                                      glyphs.codepoints, glyphs.count,
+                                      &font_subset)) {
+            have_subset = 1;
+        }
+    }
+    qw_pdfw_glyphs_free(&glyphs);
+    qw_pdfw_embedded_font = embedded_font;
+    if (pdfa && qw_pdfw_flow_has_cjk(flow) &&
+        (cjk_font == NULL || cjk_glyphs.count == 0u)) {
+        if (report != NULL) {
+            qw_report_add_error(
+                report, QW_STATUS_ERR_UNSUPPORTED, "pdf/pdfa_font_unembedded",
+                "PDF/A output requires an embedded font; CJK text could not "
+                "be mapped to the embedded face");
+        }
+        status = QW_STATUS_ERR_UNSUPPORTED;
+        goto done;
+    }
+    if (qw_pdfw_new_page(&writer) != QW_STATUS_OK) {
+        status = QW_STATUS_ERR_OUT_OF_MEMORY;
+        goto done;
+    }
+    {
+        double y = QW_PDFW_MARGIN;
+        size_t section_index;
+        for (section_index = 0; section_index < flow->section_count;
+             section_index++) {
+            const QwSection *section = &flow->sections[section_index];
+            size_t block_index;
+            for (block_index = 0; block_index < section->block_count;
+                 block_index++) {
+                if (qw_pdfw_block(&writer, &section->blocks[block_index], &y) !=
+                    QW_STATUS_OK) {
+                    status = QW_STATUS_ERR_OUT_OF_MEMORY;
+                    goto done;
+                }
+            }
+        }
+    }
+    status = qw_pdfw_document_write(
+        &writer, document, embedded_font, cjk_font, have_subset, &font_subset,
+        have_cjk_subset, &cjk_subset, &cjk_glyphs, pdfa, pdfa_part, sink);
+done:
     for (i = 0; i < writer.page_count; i++) {
         qw_buffer_free(&writer.pages[i].content);
     }
-    qw_buffer_free(&out);
     if (have_subset) {
         qw_pdf_font_subset_free(&font_subset);
     }
