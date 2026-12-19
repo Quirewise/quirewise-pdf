@@ -1078,6 +1078,53 @@ static void check_context_cycles(void) {
     }
 }
 
+/*
+ * Hold more live contexts than the 128-entry cache so distinct addresses force
+ * LRU recycling of real entries; the most recent context must still register,
+ * write and re-register idempotently.
+ */
+static void check_cache_recycling(void) {
+    QwirContext *contexts[140];
+    QwirPdfDialectIds ids[140];
+    QwirPdfDialectIds again;
+    QwHostHandles handles;
+    QwirSnapshot *snapshot = NULL;
+    QwBuffer out;
+    QwReport *report = qw_report_create();
+    QwStatus status;
+    size_t index;
+
+    memset(contexts, 0, sizeof(contexts));
+    for (index = 0u; index < 140u; index++) {
+        CHECK(qwir_context_create(NULL, &contexts[index]) == QWIR_OK);
+        if (contexts[index] == NULL) {
+            break;
+        }
+        CHECK(qwir_pdf_register_dialect(contexts[index], &ids[index]) ==
+              QWIR_OK);
+    }
+    if (index == 140u) {
+        snapshot =
+            build_host_snapshot(contexts[139], &ids[139], &handles);
+        CHECK(snapshot != NULL);
+        if (snapshot != NULL) {
+            status = write_snapshot(contexts[139], snapshot, &out, report);
+            CHECK(status == QW_STATUS_OK);
+            CHECK(out.size > 10000u);
+            qw_buffer_free(&out);
+            qwir_snapshot_release(snapshot);
+        }
+        CHECK(qwir_pdf_register_dialect(contexts[139], &again) == QWIR_OK);
+        CHECK(memcmp(&again, &ids[139], sizeof(again)) == 0);
+    }
+    for (index = 0u; index < 140u; index++) {
+        if (contexts[index] != NULL) {
+            qwir_context_release(contexts[index]);
+        }
+    }
+    qw_report_destroy(report);
+}
+
 int main(void) {
     QwirContext *context = NULL;
     QwirPdfDialectIds ids;
@@ -1089,6 +1136,7 @@ int main(void) {
     check_registration();
     check_stale_registration();
     check_context_cycles();
+    check_cache_recycling();
     CHECK(qwir_context_create(NULL, &context) == QWIR_OK);
     if (context != NULL) {
         CHECK(qwir_pdf_register_dialect(context, &ids) == QWIR_OK);
