@@ -63,7 +63,7 @@ soft mask or a mirrored CTM (the result is emitted as PNG) (single filter or fil
 | Encryption | Standard Security Handler: RC4 40–128 (R2/R3), AES-128 (R4), AES-256 (R5/R6, ISO 32000-2 algorithm 2.B); user and owner password paths; missing/wrong password → `SECURITY` (`pdf/password`) |
 | Page range | `--pages A-B` selects pages before building the IR |
 | Repair | R1 rebuilds a missing or damaged xref by scanning objects; R2 keeps pages/content that still parse; R3 rebuilds the page tree from orphan `/Type /Page` objects (also used for nested CAJ/CEB/PDZ PDFs) |
-| Pass-through | with no repair and no page range the reader keeps the original bytes; `PDF → PDF` writes them back byte-identically |
+| Pass-through | with no repair and no page range the reader keeps the original bytes; `PDF → PDF` writes them back byte-identically when no `--profile` is requested. An explicit `pdf/a-*` profile on this raw/Fixed path is not silently accepted: the writer returns **Unsupported** with `pdf/pdfa_passthrough_unsupported` and writes nothing. Use `--view flow` (or a non-raw source) to generate real PDF/A |
 
 ### Encryption facts and print permission
 
@@ -96,7 +96,7 @@ viewer preference, not a permission bit.
   read-side font source policy are recorded in
   [`docs/font-assets.md`](docs/font-assets.md).
 - **PDF/A**: `--profile pdf/a-1b`, `pdf/a-2b` and `pdf/a-3b` emit a real
-  archive profile: embedded fonts only, sRGB ICC `/OutputIntents`
+  archive profile **from the Flow layout**: embedded fonts only, sRGB ICC `/OutputIntents`
   `/GTS_PDFA1`, XMP metadata whose `dc:`/`pdf:`/`xmp:` properties mirror the
   `/Info` dictionary, annotation flags that satisfy the archive rules, and a
   PDF 1.4 header for PDF/A-1b. Characters missing from the embedded face are
@@ -104,6 +104,13 @@ viewer preference, not a permission bit.
   Verified with veraPDF 1.30.4: 1b/2b/3b pass on DOCX, HTML (CJK and links),
   PPTX, EPUB and CCITT-scanned input; see
   [`docs/reports/V0.8_PDF_SCOPE.md`](../../docs/reports/V0.8_PDF_SCOPE.md).
+  Raw/Fixed **passthrough is not PDF/A generation**: when a raw source would
+  otherwise be copied byte for byte and a `pdf/a-*` profile is requested, the
+  writer returns `QW_STATUS_ERR_UNSUPPORTED` with the stable
+  `pdf/pdfa_passthrough_unsupported` report error and leaves the sink empty
+  (the CLI exits 3 and leaves no output artifact). The default no-profile
+  passthrough remains byte-identical. Use `--view flow` to let the Flow layout
+  generate a real archive profile.
 - **Images**: JPEG is embedded as `/DCTDecode` (DeviceGray/DeviceRGB, and
   four-component CMYK as `/DeviceCMYK` with the Adobe `/Decode` inversion); PNG is
   decoded with core DEFLATE (gray/RGB/palette/RGBA at 8 or 16 bits, alpha
@@ -121,8 +128,67 @@ viewer preference, not a permission bit.
   placeholder box and report `pdf/image_not_embedded`.
 - **Links**: `/Link` annotations with `/URI` for hyperlinks.
 - **Fixed**: a document whose selected view is Fixed is written page by page
-  (this is what makes `convert in.pdf --to pdf` byte-identical).
+  (this is what makes `convert in.pdf --to pdf` byte-identical when no profile
+  is requested). Fixed/raw plus an explicit PDF/A profile is rejected as
+  described above; it never returns the original non-PDF/A bytes as if they
+  were archived.
 - Output is deterministic: two writes are byte-identical.
+
+## Optional positioned-page IR dialect (`Quirewise::PdfIr`)
+
+`QUIREWISE_PDF_BUILD_IR` (default **OFF**) adds an opt-in QWIR dialect and a
+positioned one-page writer for the M2 PDF/Image exchange. With the option off,
+this library's sources, headers, symbols and ABI are unchanged.
+
+```cmake
+# source-tree host (or add quirewise-ir via find_package first)
+add_subdirectory(path/to/quirewise-ir "${CMAKE_BINARY_DIR}/ir" EXCLUDE_FROM_ALL)
+set(QUIREWISE_PDF_BUILD_IR ON CACHE BOOL "" FORCE)
+add_subdirectory(path/to/quirewise-pdf "${CMAKE_BINARY_DIR}/pdf" EXCLUDE_FROM_ALL)
+target_link_libraries(host PRIVATE Quirewise::PdfIr Quirewise::Ir)
+```
+
+Standalone configuration uses `-DQUIREWISE_PDF_BUILD_IR=ON` with either
+`-DQUIREWISE_IR_SOURCE_DIR=<quirewise-ir checkout>` or an installed
+`QuirewiseIr` package on `CMAKE_PREFIX_PATH`. The installed export contains
+`Quirewise::PdfIr`, and `include/quirewise/pdf/pdf_ir.h` is installed only when
+the option is on.
+
+The public header exposes only `QwirPdfDialectIds`,
+`qwir_pdf_register_dialect()` and `qwir_pdf_write_snapshot()`; no PDF native
+model enters the IR headers. Namespace `org.quirewise.pdf` version 1 declares
+`Page`, `ListItem`, `ImageResource` and `ImagePlacement` in the canonical
+host module `page`:
+
+| Type | Required properties |
+|---|---|
+| `Page` | `width`/`height` (Length), `title` (String), `title_x`/`title_y`/`title_size` (Length) |
+| `ListItem` | `page` (ObjectRef Page), `marker`/`text` (String), `marker_x`/`baseline_y`/`text_x`/`font_size` (Length), `order` (Int) |
+| `ImageResource` | `width`/`height` (Pixels), `rgba` (Bytes; tight RGBA8, top-down, A=255 only) |
+| `ImagePlacement` | `page` (ObjectRef Page), `image` (ObjectRef ImageResource), `x`/`y` (Length), `order` (Int) |
+
+Coordinates are PDF points with a lower-left origin; `title_x`/`title_y`,
+`marker_x`/`text_x`/`baseline_y` are left anchors/baselines for horizontal LTR
+text. Images are placed one pixel per point, unscaled and integer-aligned;
+`ListItem` and `ImagePlacement` are drawn in ascending `order`, and all
+placements share one XObject per distinct pixel payload. Title and list text
+are real embedded text (Noto Sans / Noto Sans SC subsets, OFL-1.1), never a
+page raster. A snapshot must contain exactly one `Page`; multiple pages,
+unknown object types, wrong property kinds, duplicate orders, non-integer
+pixels, non-opaque pixels, byte-size mismatches, out-of-page images/text and
+characters without a glyph in the selected embedded face are rejected with a
+specific `pdf/ir_*` diagnostic in `QwReport` (for example
+`pdf/ir_image_alpha`, `pdf/ir_text_unrepresentable`, `pdf/ir_duplicate_order`,
+`pdf/ir_multiple_pages`, `pdf/ir_unknown_object`) and no bytes written to the
+sink.
+
+The dialect registration cache is process-local and bounded (128 contexts,
+LRU recycling); registering a fresh context at a reused address re-probes the
+type declarations, and `qwir_pdf_write_snapshot` checks the cached ids against
+the live snapshot's object types and property shapes. A stale entry is
+reported as `pdf/ir_not_registered` instead of being used to accept an
+unrelated snapshot. Like the rest of the PDF writer, the cache/writer are not
+thread-safe; use one context per thread.
 
 
 ## Composition: merge and split

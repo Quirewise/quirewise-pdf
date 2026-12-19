@@ -18,7 +18,7 @@
 #include "pdf_write_private.h"
 
 #define QW_PDF_IR_NAMESPACE "org.quirewise.pdf"
-#define QW_PDF_IR_MAX_CONTEXTS 64u
+#define QW_PDF_IR_MAX_CONTEXTS 128u
 #define QW_PDF_IR_MAX_PAGE_SIDE 14400.0
 #define QW_PDF_IR_EPSILON 1e-6
 
@@ -27,40 +27,69 @@
 typedef struct QwPdfIrRegistration {
     QwirContext *context;
     QwirPdfDialectIds ids;
+    uint64_t last_use; /* LRU stamp; 0 = never used/empty slot */
 } QwPdfIrRegistration;
 
 /*
  * The IR context is opaque and exposes no type lookup, so the ids returned by
  * qwir_pdf_register_dialect are kept here keyed by the context that declared
- * them. The PDF writer is already process-global/non-reentrant, so no lock is
- * added; hosts use one context per thread. A fresh context can reuse a freed
- * address, so registration re-probes the type declarations rather than
- * trusting a stale pointer match.
+ * them. The table is a bounded LRU cache: an entry is reused when the same
+ * context registers again, and the least-recently-used entry is recycled when
+ * the cache is full, so sequential register/write/release cycles cannot
+ * exhaust it. A released context cannot be observed directly (IR has no
+ * lifetime hook), so:
+ *   - registration re-probes the type declarations to detect an address that
+ *     was reused by a fresh context and replaces the stale entry;
+ *   - qwir_pdf_write_snapshot checks the cached ids against the live
+ *     snapshot's object types and declared property shapes before using them.
+ *     A stale entry therefore cannot be used to accept an unrelated snapshot.
+ * The PDF writer is already process-global/non-reentrant, so no lock is added;
+ * hosts use one context per thread. The cache holds 128 concurrently tracked
+ * contexts; an entry that is not used while 128 other contexts register may be
+ * recycled (re-register, or keep fewer live contexts, if that limit matters).
  */
 static QwPdfIrRegistration g_qw_pdf_ir_registrations[QW_PDF_IR_MAX_CONTEXTS];
-static size_t g_qw_pdf_ir_registration_count;
+static uint64_t g_qw_pdf_ir_clock;
 
-static const QwirPdfDialectIds *qw_pdf_ir_lookup(const QwirContext *context) {
+static QwPdfIrRegistration *qw_pdf_ir_find(QwirContext *context) {
     size_t index;
-    for (index = 0u; index < g_qw_pdf_ir_registration_count; index++) {
+    for (index = 0u; index < QW_PDF_IR_MAX_CONTEXTS; index++) {
         if (g_qw_pdf_ir_registrations[index].context == context) {
-            return &g_qw_pdf_ir_registrations[index].ids;
+            g_qw_pdf_ir_registrations[index].last_use = ++g_qw_pdf_ir_clock;
+            return &g_qw_pdf_ir_registrations[index];
         }
     }
     return NULL;
 }
 
+static const QwirPdfDialectIds *qw_pdf_ir_lookup(QwirContext *context) {
+    QwPdfIrRegistration *slot = qw_pdf_ir_find(context);
+    return slot != NULL ? &slot->ids : NULL;
+}
+
 static QwPdfIrRegistration *qw_pdf_ir_slot(QwirContext *context) {
+    QwPdfIrRegistration *existing = qw_pdf_ir_find(context);
+    QwPdfIrRegistration *chosen = NULL;
+    uint64_t oldest = UINT64_MAX;
     size_t index;
-    for (index = 0u; index < g_qw_pdf_ir_registration_count; index++) {
-        if (g_qw_pdf_ir_registrations[index].context == context) {
-            return &g_qw_pdf_ir_registrations[index];
+    if (existing != NULL) {
+        return existing;
+    }
+    for (index = 0u; index < QW_PDF_IR_MAX_CONTEXTS; index++) {
+        QwPdfIrRegistration *entry = &g_qw_pdf_ir_registrations[index];
+        if (entry->context == NULL) {
+            chosen = entry;
+            break;
+        }
+        if (entry->last_use < oldest) {
+            oldest = entry->last_use;
+            chosen = entry;
         }
     }
-    if (g_qw_pdf_ir_registration_count >= QW_PDF_IR_MAX_CONTEXTS) {
-        return NULL;
-    }
-    return &g_qw_pdf_ir_registrations[g_qw_pdf_ir_registration_count++];
+    memset(chosen, 0, sizeof(*chosen));
+    chosen->context = context;
+    chosen->last_use = ++g_qw_pdf_ir_clock;
+    return chosen;
 }
 
 /*
@@ -207,6 +236,7 @@ static QwirStatus qw_pdf_ir_declare(QwirContext *context,
 
 QwirStatus qwir_pdf_register_dialect(QwirContext *context,
                                      QwirPdfDialectIds *out_ids) {
+    QwPdfIrRegistration *existing;
     QwPdfIrRegistration *slot;
     QwirPdfDialectIds fresh;
     QwirStatus status;
@@ -218,28 +248,33 @@ QwirStatus qwir_pdf_register_dialect(QwirContext *context,
     if (context == NULL || out_ids == NULL) {
         return QWIR_E_INVALID_ARGUMENT;
     }
+    existing = qw_pdf_ir_find(context);
     memset(&fresh, 0, sizeof(fresh));
     status = qw_pdf_ir_declare(context, &fresh, &already);
     if (status != QWIR_OK) {
         return status;
     }
     if (already) {
-        const QwirPdfDialectIds *existing = qw_pdf_ir_lookup(context);
-        if (existing == NULL || existing->page == QWIR_TYPE_ID_NONE ||
-            existing->list_item == QWIR_TYPE_ID_NONE ||
-            existing->image_resource == QWIR_TYPE_ID_NONE ||
-            existing->image_placement == QWIR_TYPE_ID_NONE) {
+        /* The live context already declares our type names. If this context
+         * was tracked before, its cached ids are the answer. If its cache
+         * entry was recycled while the context stayed live, the IR offers no
+         * public type-id lookup, so this can only be reported as state. */
+        if (existing == NULL || existing->ids.page == QWIR_TYPE_ID_NONE ||
+            existing->ids.list_item == QWIR_TYPE_ID_NONE ||
+            existing->ids.image_resource == QWIR_TYPE_ID_NONE ||
+            existing->ids.image_placement == QWIR_TYPE_ID_NONE) {
             return QWIR_E_STATE;
         }
-        *out_ids = *existing;
+        *out_ids = existing->ids;
         return QWIR_OK;
     }
+    /* Fresh declarations: a new context, or a freed address now reused by a
+     * fresh context (the probe above succeeded because the new context did not
+     * yet have our types). Create or replace the LRU slot. */
     slot = qw_pdf_ir_slot(context);
-    if (slot == NULL) {
-        return QWIR_E_LIMIT;
-    }
     slot->context = context;
     slot->ids = fresh;
+    slot->last_use = ++g_qw_pdf_ir_clock;
     *out_ids = fresh;
     return QWIR_OK;
 }
@@ -790,6 +825,92 @@ static void qw_pdf_ir_sort_placements(QwPdfIrPlacement *placements,
 
 /* ---------------------------------------------------------------- output --- */
 
+static int qw_pdf_ir_object_has_shape(const QwirSnapshot *snapshot,
+                                      const QwirObjectInfo *info,
+                                      uint32_t expected_count,
+                                      const char *const *keys) {
+    uint32_t index;
+    if (info->property_count != expected_count) {
+        return 0;
+    }
+    for (index = 0u; index < expected_count; index++) {
+        QwirValue value;
+        if (qwir_snapshot_get_property(snapshot, info->id, keys[index],
+                                       &value) != QWIR_OK) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/*
+ * A cached record may belong to a released context whose address was reused.
+ * Before trusting its type ids, require that the live snapshot's objects
+ * really have the declared dialect shapes under those ids:
+ *   - every object whose type equals a cached id must carry that role's exact
+ *     required property set (a type-id collision in a fresh context fails
+ *     here);
+ *   - if the snapshot has objects but none of their types is one of the cached
+ *     ids, the cached record cannot describe this snapshot/context.
+ * Unknown object types alongside at least one matching dialect object remain
+ * for the parser's pdf/ir_unknown_object diagnostic. An empty snapshot cannot
+ * prove staleness and proceeds to pdf/ir_page_missing.
+ */
+static QwStatus qw_pdf_ir_check_registration(
+    const QwirSnapshot *snapshot, const QwirPdfDialectIds *ids,
+    QwReport *report) {
+    static const char *const page_keys[] = {
+        "width", "height", "title", "title_x", "title_y", "title_size"};
+    static const char *const item_keys[] = {
+        "page", "marker", "text", "marker_x", "baseline_y",
+        "text_x", "font_size", "order"};
+    static const char *const resource_keys[] = {"width", "height", "rgba"};
+    static const char *const placement_keys[] = {
+        "page", "image", "x", "y", "order"};
+    uint32_t count = qwir_snapshot_object_count(snapshot);
+    uint32_t index;
+    size_t matched = 0u;
+    for (index = 0u; index < count; index++) {
+        QwirObjectInfo info;
+        int shape_ok = 0;
+        if (qwir_snapshot_object_at(snapshot, index, &info) != QWIR_OK) {
+            return qw_pdf_ir_fail(report, QW_STATUS_ERR_FORMAT,
+                                  "pdf/ir_snapshot_invalid",
+                                  "cannot enumerate snapshot objects");
+        }
+        if (info.type == ids->page) {
+            shape_ok = qw_pdf_ir_object_has_shape(snapshot, &info, 6u,
+                                                  page_keys);
+        } else if (info.type == ids->list_item) {
+            shape_ok = qw_pdf_ir_object_has_shape(snapshot, &info, 8u,
+                                                  item_keys);
+        } else if (info.type == ids->image_resource) {
+            shape_ok = qw_pdf_ir_object_has_shape(snapshot, &info, 3u,
+                                                  resource_keys);
+        } else if (info.type == ids->image_placement) {
+            shape_ok = qw_pdf_ir_object_has_shape(snapshot, &info, 5u,
+                                                  placement_keys);
+        }
+        if (info.type == ids->page || info.type == ids->list_item ||
+            info.type == ids->image_resource ||
+            info.type == ids->image_placement) {
+            if (!shape_ok) {
+                matched = 0u;
+                break;
+            }
+            matched++;
+        }
+    }
+    if (count > 0u && matched == 0u) {
+        return qw_pdf_ir_fail(
+            report, QW_STATUS_ERR_INVALID_ARGUMENT, "pdf/ir_not_registered",
+            "the cached org.quirewise.pdf registration does not match this "
+            "live context/snapshot; call qwir_pdf_register_dialect on the "
+            "current context before writing");
+    }
+    return QW_STATUS_OK;
+}
+
 QwStatus qwir_pdf_write_snapshot(QwirContext *context,
                                  const QwirSnapshot *snapshot, QwSink *sink,
                                  QwReport *report) {
@@ -859,6 +980,10 @@ QwStatus qwir_pdf_write_snapshot(QwirContext *context,
                                         : QW_STATUS_ERR_FORMAT,
                 "pdf/ir_snapshot_invalid", message);
         }
+    }
+    status = qw_pdf_ir_check_registration(snapshot, ids, report);
+    if (status != QW_STATUS_OK) {
+        return status;
     }
     arena = qw_arena_create(8192);
     if (arena == NULL) {

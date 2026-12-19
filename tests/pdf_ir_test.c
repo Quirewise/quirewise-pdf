@@ -964,6 +964,120 @@ static void check_registration(void) {
     qwir_context_release(context);
 }
 
+/*
+ * A released context's address may be reused by a fresh context. If the cache
+ * still holds the old record, writing on the new context must not use those
+ * stale ids: it must report pdf/ir_not_registered. The fresh context here
+ * defines an unrelated type (whose first id collides with a cached Page id
+ * when the address is reused) and never registers the PDF dialect.
+ */
+static void check_stale_registration(void) {
+    QwirContext *first = NULL;
+    QwirPdfDialectIds first_ids;
+    size_t round;
+    CHECK(qwir_context_create(NULL, &first) == QWIR_OK);
+    if (first == NULL) {
+        return;
+    }
+    CHECK(qwir_pdf_register_dialect(first, &first_ids) == QWIR_OK);
+    CHECK(first_ids.page != QWIR_TYPE_ID_NONE);
+    qwir_context_release(first);
+    for (round = 0u; round < 8u; round++) {
+        QwirContext *context = NULL;
+        QwirTypeDecl decl;
+        QwirPropertyDecl property;
+        QwirTypeId other = 0;
+        QwirSnapshot *root = NULL;
+        QwirSnapshot *snapshot = NULL;
+        QwirTransaction *txn = NULL;
+        QwirObjectId object = 0;
+        QwirValue value;
+        QwBuffer out;
+        QwSink sink;
+        QwReport *report = qw_report_create();
+        QwStatus status;
+        const QwError *error;
+
+        CHECK(qwir_context_create(NULL, &context) == QWIR_OK);
+        if (context == NULL) {
+            qw_report_destroy(report);
+            break;
+        }
+        property.name = "value";
+        property.type = QWIR_TYPE_INT;
+        property.flags = QWIR_PROPERTY_REQUIRED;
+        memset(&decl, 0, sizeof(decl));
+        decl.struct_size = (uint32_t)sizeof(decl);
+        decl.abi_version = (uint32_t)QWIR_ABI_VERSION;
+        decl.namespace_name = "org.example.stale";
+        decl.name = "Other";
+        decl.version = 1u;
+        decl.kind = QWIR_TYPE_KIND_OBJECT;
+        decl.properties = &property;
+        decl.property_count = 1u;
+        CHECK(qwir_context_define_type(context, &decl, &other) == QWIR_OK);
+        CHECK(qwir_snapshot_create(context, &root) == QWIR_OK);
+        CHECK(qwir_txn_begin(context, root, &txn) == QWIR_OK);
+        CHECK(qwir_txn_add_object(txn, other, "other", "stray", &object) ==
+              QWIR_OK);
+        value = qwir_value_int(1);
+        CHECK(qwir_txn_set_property(txn, object, "value", &value) == QWIR_OK);
+        CHECK(qwir_txn_commit(txn, &snapshot) == QWIR_OK);
+        qwir_snapshot_release(root);
+        qw_buffer_init(&out);
+        CHECK(qw_sink_memory(&out, &sink) == QW_STATUS_OK);
+        status = qwir_pdf_write_snapshot(context, snapshot, &sink, report);
+        qw_sink_close(&sink);
+        CHECK(status == QW_STATUS_ERR_INVALID_ARGUMENT);
+        CHECK(out.size == 0u);
+        error = qw_report_error(report);
+        CHECK(error != NULL);
+        if (error != NULL) {
+            CHECK(strcmp(error->code, "pdf/ir_not_registered") == 0);
+        }
+        qw_buffer_free(&out);
+        qw_report_destroy(report);
+        qwir_snapshot_release(snapshot);
+        qwir_context_release(context);
+    }
+}
+
+/*
+ * Sequential create/register/write/release cycles must neither accumulate
+ * table entries nor run out of slots. 200 cycles exceed the 128-entry LRU
+ * cache, so entries are recycled during the loop.
+ */
+static void check_context_cycles(void) {
+    size_t cycle;
+    for (cycle = 0u; cycle < 200u; cycle++) {
+        QwirContext *context = NULL;
+        QwirPdfDialectIds ids;
+        QwHostHandles handles;
+        QwirSnapshot *snapshot = NULL;
+        QwBuffer out;
+        QwReport *report = qw_report_create();
+        QwStatus status;
+        CHECK(qwir_context_create(NULL, &context) == QWIR_OK);
+        if (context == NULL) {
+            qw_report_destroy(report);
+            break;
+        }
+        CHECK(qwir_pdf_register_dialect(context, &ids) == QWIR_OK);
+        snapshot = build_host_snapshot(context, &ids, &handles);
+        CHECK(snapshot != NULL);
+        if (snapshot != NULL) {
+            status = write_snapshot(context, snapshot, &out, report);
+            CHECK(status == QW_STATUS_OK);
+            CHECK(out.size > 10000u);
+            CHECK(memcmp(out.data, "%PDF-1.7", 8) == 0);
+            qw_buffer_free(&out);
+            qwir_snapshot_release(snapshot);
+        }
+        qw_report_destroy(report);
+        qwir_context_release(context);
+    }
+}
+
 int main(void) {
     QwirContext *context = NULL;
     QwirPdfDialectIds ids;
@@ -973,6 +1087,8 @@ int main(void) {
     CHECK(quirewise_pdf_register(&error) == QW_STATUS_OK);
     check_unregistered();
     check_registration();
+    check_stale_registration();
+    check_context_cycles();
     CHECK(qwir_context_create(NULL, &context) == QWIR_OK);
     if (context != NULL) {
         CHECK(qwir_pdf_register_dialect(context, &ids) == QWIR_OK);

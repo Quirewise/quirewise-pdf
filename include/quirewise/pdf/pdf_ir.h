@@ -58,13 +58,24 @@
  *   QwStatus status = qwir_pdf_write_snapshot(context, snapshot, sink, report);
  *
  * Register the dialect before decoding QWIR text/binary so the codec can
- * resolve org.quirewise.pdf:Page@1 etc. The writer looks up the type ids that
- * were returned for this context; call qwir_pdf_write_snapshot only after a
- * successful registration on the same context. Registration is idempotent for
- * one context and keeps the ids stable. Like the rest of the PDF writer, the
- * dialect registry and writer are not thread-safe across concurrent calls;
- * use one context per thread. `report` may be NULL, but a non-NULL report is
- * required to receive the stable error codes listed in the package notes.
+ * resolve org.quirewise.pdf:Page@1 etc. The writer keeps the type ids that were
+ * returned for this context; call qwir_pdf_write_snapshot only after a
+ * successful registration on the same live context. Registration is idempotent
+ * for one context and keeps its ids stable.
+ *
+ * IR has no context-lifetime hook or type lookup. The process-local
+ * registration cache therefore holds up to 128 contexts with LRU recycling,
+ * so sequential register/write/release cycles do not exhaust it. Registering a
+ * fresh context at a reused address re-probes the type declarations and
+ * replaces the stale record. Before writing, the snapshot's object type ids
+ * and property shapes are checked against the cached record; a stale or
+ * mismatched record is rejected as pdf/ir_not_registered instead of being
+ * used to accept an unrelated snapshot. If more than 128 live contexts need
+ * to remain tracked at once, re-register or use fewer live contexts. Like the
+ * rest of the PDF writer, the dialect cache and writer are not thread-safe
+ * across concurrent calls; use one context per thread. `report` may be NULL,
+ * but a non-NULL report is required to receive the stable error codes listed
+ * below.
  *
  * The target is deliberately opt-in: the default Quirewise::Pdf build (and
  * its ABI/exports) is unchanged, and the QWIR headers never mention PDF types.
@@ -115,7 +126,9 @@ QW_API QwirStatus qwir_pdf_register_dialect(QwirContext *context,
  *
  * A non-OK return sets a stable code/message on `report` when it is non-NULL,
  * for example:
- *   pdf/ir_not_registered          dialect was not registered on this context
+ *   pdf/ir_not_registered          dialect was not registered on this live
+ *                                  context, or the cached registration does
+ *                                  not match the snapshot's object types/shapes
  *   pdf/ir_invalid_argument        NULL context/snapshot/sink
  *   pdf/ir_snapshot_invalid        qwir_validate failed (malformed snapshot)
  *   pdf/ir_unknown_object          an object has a type outside this dialect
