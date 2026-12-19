@@ -261,7 +261,7 @@ if(QUIREWISE_PDF_BUILD_EDIT)
     # Like PdfIr, the editing model uses package-private parser/serializer
     # internals, so it is compiled into the PDF library when enabled. The
     # opt-in interface target links the PDF library and exposes pdf_edit.h.
-    target_sources(quirewise_pdf PRIVATE src/pdf_edit.c)
+    target_sources(quirewise_pdf PRIVATE src/pdf_edit.c src/pdf_edit_text.c)
     target_compile_definitions(quirewise_pdf PRIVATE QW_PDF_EDIT_ENABLED=1)
     add_library(quirewise_pdf_edit INTERFACE)
     add_library(Quirewise::PdfEdit ALIAS quirewise_pdf_edit)
@@ -357,6 +357,17 @@ if(BUILD_TESTING)
             QW_PDF_EDIT_JPEG="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/image-jpeg.pdf"
             QW_PDF_EDIT_ENCRYPTED="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/encrypted-rc4.pdf")
         add_test(NAME quirewise_pdf_edit COMMAND quirewise_pdf_edit_test)
+
+        add_executable(quirewise_pdf_edit_text_test tests/pdf_edit_text_test.c)
+        target_compile_features(quirewise_pdf_edit_text_test PRIVATE c_std_11)
+        target_link_libraries(quirewise_pdf_edit_text_test PRIVATE Quirewise::PdfEdit)
+        target_compile_definitions(quirewise_pdf_edit_text_test PRIVATE
+            QW_PDF_EDIT_TEXT_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit"
+            QW_PDF_EDIT_TEXT_LAYOUT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/layout"
+            QW_PDF_EDIT_TEXT_VERTICAL_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/vertical"
+            QW_PDF_EDIT_TEXT_SIMPLE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/simple-tounicode.pdf"
+            QW_PDF_EDIT_TEXT_RFC="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/real/pdf/rfc2616.pdf")
+        add_test(NAME quirewise_pdf_edit_text COMMAND quirewise_pdf_edit_text_test)
     endif()
 
     add_executable(quirewise_pdf_test tests/pdf_test.c)
@@ -776,6 +787,15 @@ if(QUIREWISE_BUILD_SHARED)
                 "    qw_pdf_edit_page_count\n"
                 "    qw_pdf_edit_page_draw_count\n"
                 "    qw_pdf_edit_read_pixels\n"
+                "    qw_pdf_edit_text_font_map\n"
+                "    qw_pdf_edit_text_locate\n"
+                "    qw_pdf_edit_text_scope_map\n"
+                "    qw_pdf_edit_text_snapshot\n"
+                "    qw_pdf_edit_text_snapshot_info\n"
+                "    qw_pdf_edit_text_snapshot_layout\n"
+                "    qw_pdf_edit_text_snapshot_release\n"
+                "    qw_pdf_edit_text_warning\n"
+                "    qw_pdf_edit_text_warning_count\n"
                 "    qw_pdf_edit_write\n")
         endif()
         if(NOT _qw_pdf_export_extra STREQUAL "")
@@ -806,6 +826,15 @@ if(QUIREWISE_BUILD_SHARED)
                 "    qw_pdf_edit_page_count;\n"
                 "    qw_pdf_edit_page_draw_count;\n"
                 "    qw_pdf_edit_read_pixels;\n"
+                "    qw_pdf_edit_text_font_map;\n"
+                "    qw_pdf_edit_text_locate;\n"
+                "    qw_pdf_edit_text_scope_map;\n"
+                "    qw_pdf_edit_text_snapshot;\n"
+                "    qw_pdf_edit_text_snapshot_info;\n"
+                "    qw_pdf_edit_text_snapshot_layout;\n"
+                "    qw_pdf_edit_text_snapshot_release;\n"
+                "    qw_pdf_edit_text_warning;\n"
+                "    qw_pdf_edit_text_warning_count;\n"
                 "    qw_pdf_edit_write;\n")
         endif()
         if(NOT _qw_pdf_export_lines STREQUAL "")

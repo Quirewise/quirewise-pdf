@@ -226,6 +226,54 @@ def array_contents():
     return build_pdf(objects)
 
 
+def text_array_contents():
+    """One page, two text streams in an indirect /Contents array.
+
+    The layout producer concatenates decoded streams with one LF separator;
+    PDF-D2's locator maps each source offset back to the correct stream and
+    in-stream offset. Helvetica/WinAnsi is a real non-embedded standard font,
+    so font mapping resolves the Font dict but reports that no font program
+    object exists.
+    """
+    content0 = b"BT /F1 12 Tf 72 700 Td (Hello ) Tj ET\n"
+    content1 = b"BT /F1 12 Tf 72 680 Td (World) Tj ET\n"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 800] "
+        b"/Resources 4 0 R /Contents 5 0 R >>",
+        b"<< /Font << /F1 6 0 R >> >>",
+        b"[7 0 R 8 0 R]",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
+        b"/Encoding /WinAnsiEncoding >>",
+        stream_body(b"<< /Length %d >>" % len(content0), content0),
+        stream_body(b"<< /Length %d >>" % len(content1), content1),
+    ]
+    return build_pdf(objects)
+
+
+def text_inherited_resources():
+    """One text page whose /Resources is inherited from the /Pages node.
+
+    The page dictionary has no /Resources entry; the parent /Pages dictionary
+    owns an indirect resource dictionary with the Helvetica font. PDF-D2
+    must report resources_inherited=1 and the inherited dict object number,
+    not a guessed page-local object.
+    """
+    content = b"BT /F1 12 Tf 10 50 Td (Inherited) Tj ET\n"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 200 100] "
+        b"/Resources 4 0 R >>",
+        b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>",
+        b"<< /Font << /F1 6 0 R >> >>",
+        stream_body(b"<< /Length %d >>" % len(content), content),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
+        b"/Encoding /WinAnsiEncoding >>",
+    ]
+    return build_pdf(objects)
+
+
 FIXTURES = {
     "one-page-two-draws.pdf": one_page_two_draws,
     "two-pages-shared.pdf": two_pages_shared,
@@ -233,6 +281,8 @@ FIXTURES = {
     "unsupported-and-nested.pdf": unsupported_and_nested,
     "with-structure.pdf": with_structure,
     "array-contents.pdf": array_contents,
+    "text-array-contents.pdf": text_array_contents,
+    "text-inherited-resources.pdf": text_inherited_resources,
 }
 
 

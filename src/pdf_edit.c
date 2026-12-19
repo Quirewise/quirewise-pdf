@@ -13,6 +13,7 @@
 #include "quirewise/pdf/pdf_edit.h"
 #include "quirewise/pdf/internal/pdf_internal.h"
 #include "pdf_page_scan_internal.h"
+#include "pdf_edit_private.h"
 #include "pdf_text_private.h"
 
 struct QwPdfEdit {
@@ -887,6 +888,10 @@ void qw_pdf_edit_close(QwPdfEdit *edit) {
     }
 }
 
+QwPdfDocument *qw_pe_edit_document(const QwPdfEdit *edit) {
+    return edit != NULL ? edit->document : NULL;
+}
+
 size_t qw_pdf_edit_page_count(const QwPdfEdit *edit) {
     return edit != NULL && edit->document != NULL
                ? qw_pdf_page_count(edit->document)
@@ -1097,9 +1102,48 @@ QwStatus qw_pdf_edit_read_pixels(const QwPdfEdit *edit, uint64_t instance_id,
 
 /* -------------------------------------------------------------- editing --- */
 
-static int qw_pe_choose_resource_name(const QwPdfDict *xobjects, char *out,
+/*
+ * Choose a fresh resource name. When the original token was a plain regular
+ * name we keep the replacement exactly as long as the token it replaces
+ * (desired_length = token_size - 1), so image COW never shifts later content
+ * bytes or text-source offsets. Extremely long names fall back to a short
+ * unique ImEditN name.
+ */
+static int qw_pe_choose_resource_name(const QwPdfDict *xobjects,
+                                      size_t desired_length, char *out,
                                       size_t capacity) {
+    static const char digits[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
     size_t suffix;
+    if (desired_length >= 1u && desired_length <= 40u) {
+        for (suffix = 1u; suffix < 36u * 36u * 36u * 36u; suffix++) {
+            char candidate[64];
+            char encoded[64];
+            size_t n = 0u;
+            size_t value = suffix;
+            size_t i;
+            do {
+                encoded[n++] = digits[value % 36u];
+                value /= 36u;
+            } while (value != 0u && n < sizeof(encoded));
+            if (n + 1u > desired_length ||
+                desired_length + 1u > sizeof(candidate)) {
+                break; /* no more candidates can fit this length */
+            }
+            memset(candidate, '0', desired_length);
+            candidate[0] = 'Q';
+            for (i = 0u; i < n; i++) {
+                candidate[desired_length - 1u - i] = encoded[i];
+            }
+            candidate[desired_length] = '\0';
+            if (qw_pe_dict_find(xobjects, candidate) < 0) {
+                if (desired_length + 1u > capacity) {
+                    return 0;
+                }
+                strcpy(out, candidate);
+                return 1;
+            }
+        }
+    }
     for (suffix = 1u; suffix < 100000u; suffix++) {
         char candidate[48];
         snprintf(candidate, sizeof(candidate), "ImEdit%zu", suffix);
@@ -1323,8 +1367,9 @@ QwStatus qw_pdf_edit_grayscale(QwPdfEdit *edit, uint64_t instance_id,
                           "the recorded resource name does not match the "
                           "content token");
     }
-    if (!qw_pe_choose_resource_name(&xobjects->value.dict, new_name,
-                                    sizeof(new_name))) {
+    if (!qw_pe_choose_resource_name(&xobjects->value.dict,
+                                    token_size > 1u ? token_size - 1u : 0u,
+                                    new_name, sizeof(new_name))) {
         qw_buffer_free(&decoded_stream);
         return qw_pe_fail(report, QW_STATUS_ERR_RESOURCE_LIMIT,
                           "pdf/edit_content_unsupported",

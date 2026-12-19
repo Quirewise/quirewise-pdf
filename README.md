@@ -197,7 +197,8 @@ model into the PDF library and installs `include/quirewise/pdf/pdf_edit.h` plus
 the `Quirewise::PdfEdit` interface target (linking `Quirewise::Pdf`). With the
 option off, the default library's public headers, exported symbols and ABI are
 unchanged (still 142 exported `qw_pdf_*` symbols in a shared build, and
-`pdf_edit.h` is not installed); turning it on adds ten `qw_pdf_edit_*` exports.
+`pdf_edit.h` is not installed); turning it on adds nineteen `qw_pdf_edit_*`
+exports (ten image-edit D1 symbols and nine text-provenance D2 symbols).
 
 ```c
 #include "quirewise/pdf/pdf_edit.h"
@@ -244,6 +245,11 @@ than flattened. Editing an array `/Contents` clones only the affected stream
 and the array. Draw ids and order do not change across edits; a rejected edit
 leaves the editor and its future output unchanged.
 
+When the original `/Name` token is a plain PDF name, the fresh resource name is
+chosen at the same byte length (for example `/Im1` becomes `/Q01`), so the
+image-token rewrite never shifts later content bytes or text-source offsets.
+Extremely long names fall back to an `ImEditN` name.
+
 `qw_pdf_edit_write()` serializes the whole document deterministically through
 the package's object-level writer (renumbering all reachable objects) into one
 in-memory buffer before writing the sink. Like merge/split, it preserves
@@ -253,6 +259,72 @@ tagged structure; when present it reports the warning
 `pdf/compose_structure_dropped`. It is not a full-fidelity editor. Sources
 must be unencrypted; content must be a stream or an array of streams. The
 editor and writer are not thread-safe.
+
+### Page text layout and PDF-native source mapping (D2)
+
+`qw_pdf_edit_text_snapshot(edit, page_index, &snapshot, report)` runs the
+package's existing `qw_pdf_layout_extract_page()` producer over the current
+editor page and returns an independent `QwPdfEditTextSnapshot` that owns the
+complete `QwPdfLayoutSnapshot` (scopes, fonts, sources, glyphs, clusters,
+Unicode, geometry, flags, mapping sources/confidence and decoded content).
+Query the layout through `qw_pdf_edit_text_snapshot_layout()` with the normal
+`qw_pdf_layout_*` accessors and `qw_pdf_layout_snapshot_validate()`. Snapshots
+are self-contained: they stay readable after later image edits, write-back or
+newer snapshots; a new call reflects the editor's current revision. Release
+them with `qw_pdf_edit_text_snapshot_release()`.
+
+The snapshot adds native provenance around that layout:
+
+- `qw_pdf_edit_text_scope_map()` maps every layout scope to its page object,
+  `/Contents` stream or array container (with per-stream count), Form XObject
+  object/generation/name, Form `/Matrix` source and the resources dictionary
+  actually used (direct, page-tree inherited or Form-inherited) with separate
+  `content_mapped`, `resources_known` and `form_matrix_present` states and
+  concrete reasons when a link is unresolved.
+- `qw_pdf_edit_text_locate()` maps a logical byte offset in a scope's decoded
+  content to the concrete `/Contents` stream index + object and in-stream
+  offset. Root page content is the producer's decoded concatenation with one
+  LF separator after each stream; separators and content end are reported with
+  `is_data == 0` and `in_separator` / `at_content_end` flags. Form scopes map to
+  their Form stream. Arrays subtract the preceding decoded stream lengths plus
+  separators.
+- `qw_pdf_edit_text_font_map()` resolves each layout font to the Font
+  dictionary from the scope resources that produced it (resource-name and
+  scope identity matter: two scopes may both define `/F1` with different
+  fonts). It reports the actual Font `/BaseFont`, Type0 DescendantFont and its
+  base name, `/ToUnicode` stream, `/FontDescriptor` (with whether it came from
+  the descendant) and the resolved `/FontFile`, `/FontFile2` or `/FontFile3`
+  stream object. Non-embedded standard fonts leave the font-program object 0
+  with `font_file_reason`; a missing/unresolvable font has `resolved == 0`, a
+  concrete `unresolved_reason` and only zero object numbers (never a guessed
+  object).
+
+A page with no text returns `QW_STATUS_OK` and an **EMPTY** snapshot
+(`status == QW_PDF_EDIT_TEXT_STATUS_EMPTY`, NULL layout, all counts 0, warning
+`pdf/edit_text_empty`) rather than fabricated glyph/source/cluster records.
+Extraction failures return a non-OK status, `*out_snapshot == NULL` and a
+report error; bad arguments/out-of-range pages fail with
+`pdf/edit_invalid_argument` / `pdf/edit_page_out_of_range` without touching the
+editor. Producer warnings (including
+`pdf/layout_extract/complex_fallback` for base-layout fallback) are preserved
+in the caller report and copied into the snapshot together with a flags bit.
+
+`tests/pdf_edit_text_test.c` checks the M2-generated Chinese title/list page
+(`tests/fixtures/edit/m2-chinese-list.pdf`, a saved M2 FIR artifact with real
+embedded CID/TrueType fonts and two shared image draws): CID/GID/ToUnicode/
+FontFile2 object chains, `•` U+2022 mapping, full source/glyph/cluster
+partition and native stream bytes. After a D1 grayscale edit of one image
+draw it asserts every scope/font/source/glyph/cluster record and raw text span
+is unchanged, all text operator/string/font/coordinate bytes are untouched
+(only the same-length image token differs), font dict/descendant/ToUnicode/
+descriptor/program objects are the same, write/reopen preserves all text
+records and geometry. A separate old ABI3 CLI readback of the written output
+reproduced identical text runs and geometry and unchanged text-region pixels
+(only the target image block differs). It also covers a `/Contents` text array,
+Form scope/resources/Matrix mapping,
+page-tree inherited resources, missing-font unknown mapping with warnings,
+EMPTY pages, complex-layout fallback warnings, and the W3C dummy and RFC 2616
+historical PDFs.
 
 
 ## Composition: merge and split
@@ -407,6 +479,11 @@ public `qw_pdf_*` symbols are exported, while internal prefixes such as
   fixtures, DeviceRGB grayscale and DeviceGray preservation, copied content
   arrays, Form/inline/unsupported image boundaries, explicit structure
   warnings, independent W3C/RFC opening, and no-pollution on rejected edits.
+- `quirewise_pdf_edit_text` — M2 Chinese/list `•` + two shared image draws
+  through a D1 edit with text/glyph/cluster/font-byte invariance and reopen;
+  `/Contents` text array, Form and inherited-resource provenance, missing-font
+  unknowns, EMPTY/bad-argument behavior, complex-layout fallback warnings, and
+  independent W3C/RFC text mapping.
 - `quirewise_pdf_ccitt` — Group 4 fixture decoding, PNG payload equality and
   the CCITT image round trip.
 - `quirewise_pdf_jbig2` — JBIG2 image embedded in a PDF decoded back to PNG
