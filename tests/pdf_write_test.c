@@ -173,26 +173,6 @@ static QwDocument *read_pdf(const QwBuffer *input, int *status_out) {
     return document;
 }
 
-static QwDocument *read_pdf_views(const QwBuffer *input, uint32_t view_hints,
-                                  int *status_out) {
-    QwReadOptions options;
-    QwSource source;
-    QwDocument *document = NULL;
-    int status;
-    qw_read_options_init(&options);
-    options.format_hint = "pdf";
-    options.view_hints = view_hints;
-    if (qw_source_memory(input->data, input->size, &source) != QW_STATUS_OK) {
-        return NULL;
-    }
-    status = qw_read(&source, &options, &document, NULL);
-    qw_source_close(&source);
-    if (status_out != NULL) {
-        *status_out = status;
-    }
-    return document;
-}
-
 static int buffer_contains(const QwBuffer *buffer, const char *needle) {
     size_t needle_size = strlen(needle);
     size_t index;
