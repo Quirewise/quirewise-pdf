@@ -108,11 +108,11 @@ License and notice files:
     widths for ASCII 32..126 in 1/1000 em, written into the source as a
     constant and used only for the writer's own base-14 Helvetica layout.
     It is not a font program and carries no separate license; it is part of
-    the MIT-licensed source.  No other standard-14 width table is bundled.
+    the Apache-2.0-licensed source.  No other standard-14 width table is bundled.
   - `src/pdf_encoding.c`: in-source WinAnsi (CP1252 high range), PDFDoc
     Encoding, Adobe glyph-name-to-Unicode subset and simple-font encoding
     tables derived from PDF 32000 Annex D and the Adobe Glyph List; source
-    code under the repository MIT license; no external generated table file.
+    code under the repository Apache-2.0 license; no external generated table file.
   - `assets/sRGB.icc` (3,144 B, SHA-256
     `2b3aa1645779a9e634744faf9b01e9102b0c9b88fd6deced7934df86b949af7e`):
     an sRGB IEC61966-2.1 monitor profile whose `cprt` tag says

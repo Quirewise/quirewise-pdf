@@ -20,6 +20,21 @@
 #ifndef QW_PDF_COMPOSE_ENCRYPTED
 #  define QW_PDF_COMPOSE_ENCRYPTED "encrypted-rc4.pdf"
 #endif
+#ifndef QW_PDF_COMPOSE_STRUCTURE
+#  define QW_PDF_COMPOSE_STRUCTURE "with-structure.pdf"
+#endif
+#ifndef QW_PDF_COMPOSE_OUTLINES
+#  define QW_PDF_COMPOSE_OUTLINES "outlines-two-pages.pdf"
+#endif
+#ifndef QW_PDF_COMPOSE_NAMED_DESTS
+#  define QW_PDF_COMPOSE_NAMED_DESTS "outlines-named-dests.pdf"
+#endif
+#ifndef QW_PDF_COMPOSE_INLINE_DESTS
+#  define QW_PDF_COMPOSE_INLINE_DESTS "outlines-inline-dests.pdf"
+#endif
+#ifndef QW_PDF_COMPOSE_INLINE_NAMES
+#  define QW_PDF_COMPOSE_INLINE_NAMES "outlines-inline-names.pdf"
+#endif
 
 static int failures;
 
@@ -28,6 +43,19 @@ static void check(int condition, const char *message) {
         failures++;
         fprintf(stderr, "pdf_compose_test: %s\n", message);
     }
+}
+
+static int report_has_warning(const QwReport *report, const char *code) {
+    size_t index;
+    if (report == NULL) return 0;
+    for (index = 0u; index < qw_report_warning_count(report); index++) {
+        const QwWarning *warning = qw_report_warning(report, index);
+        if (warning != NULL && warning->code != NULL &&
+            strcmp(warning->code, code) == 0) {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 typedef struct QwTestOutput {
@@ -221,6 +249,257 @@ static void test_errors(void) {
     }
 }
 
+static void test_outline_preservation(QwArena *arena) {
+    const char *paths[2] = {QW_PDF_COMPOSE_STRUCTURE, QW_PDF_COMPOSE_MINIMAL};
+    const char *outline_paths[2] = {QW_PDF_COMPOSE_OUTLINES,
+                                    QW_PDF_COMPOSE_MINIMAL};
+    QwReport *report;
+    QwTestOutput output;
+    QwPdfDocument *document;
+    QwPdfObj *outlines;
+    check(test_output_init(&output) == QW_STATUS_OK, "outline merge sink");
+    check(qw_pdf_merge(paths, 2, NULL, &output.sink, NULL) == QW_STATUS_OK,
+          "merge with first-source outlines");
+    qw_sink_close(&output.sink);
+    memset(&output.sink, 0, sizeof(output.sink));
+    document = test_open_output(&output, arena);
+    check(document != NULL, "outline merge output reopens");
+    if (document != NULL) {
+        check(qw_pdf_page_count(document) == 2u,
+              "outline merge kept both pages");
+        outlines = qw_pdf_dict_get(document, document->root, "Outlines");
+        check(outlines != NULL && outlines->kind == QW_PDF_DICT,
+              "merge preserves first-source outline root when pages mapped");
+        qw_pdf_close(document);
+    }
+    test_output_free(&output);
+    check(test_output_init(&output) == QW_STATUS_OK, "outline split sink");
+    check(qw_pdf_split(QW_PDF_COMPOSE_STRUCTURE, 0, 0, NULL, &output.sink,
+                       NULL) == QW_STATUS_OK,
+          "all-pages split with outlines");
+    qw_sink_close(&output.sink);
+    memset(&output.sink, 0, sizeof(output.sink));
+    document = test_open_output(&output, arena);
+    check(document != NULL, "outline split output reopens");
+    if (document != NULL) {
+        outlines = qw_pdf_dict_get(document, document->root, "Outlines");
+        check(outlines != NULL && outlines->kind == QW_PDF_DICT,
+              "all-pages split preserves outline root");
+        qw_pdf_close(document);
+    }
+    test_output_free(&output);
+    check(test_output_init(&output) == QW_STATUS_OK,
+          "nested outline merge sink");
+    report = qw_report_create();
+    check(qw_pdf_merge(outline_paths, 2, NULL, &output.sink, NULL) ==
+              QW_STATUS_OK &&
+              report != NULL &&
+              !report_has_warning(report, "pdf/compose_structure_dropped"),
+          "merge nested outline fixture with second document");
+    qw_report_destroy(report);
+    qw_sink_close(&output.sink);
+    memset(&output.sink, 0, sizeof(output.sink));
+    document = test_open_output(&output, arena);
+    check(document != NULL, "nested outline merge output reopens");
+    if (document != NULL) {
+        QwPdfObj *first;
+        QwPdfObj *child;
+        QwPdfObj *next;
+        check(qw_pdf_page_count(document) == 3u,
+              "nested outline merge kept all three pages");
+        outlines = qw_pdf_dict_get(document, document->root, "Outlines");
+        check(outlines != NULL && outlines->kind == QW_PDF_DICT &&
+                  qw_pdf_obj_int(document, qw_pdf_dict_get(document, outlines,
+                                                          "Count"),
+                                 -1) == 3,
+              "nested outline root Count is preserved");
+        first = qw_pdf_dict_get(document, outlines, "First");
+        check(first != NULL &&
+                  qw_pdf_obj_int(document, qw_pdf_dict_get(document, first,
+                                                          "Count"),
+                                 -1) == 1,
+              "nested first outline item count is preserved");
+        check(first != NULL &&
+                  strcmp(qw_pdf_string_text(
+                             document,
+                             qw_pdf_dict_get(document, first, "Title")),
+                         "First chapter") == 0,
+              "nested first outline item title is preserved");
+        child = qw_pdf_dict_get(document, first, "First");
+        check(first != NULL && child != NULL &&
+                  strcmp(qw_pdf_string_text(
+                             document,
+                             qw_pdf_dict_get(document, child, "Title")),
+                         "Section") == 0 &&
+                  qw_pdf_array_get(
+                      document,
+                      qw_pdf_dict_get(document, child, "Dest"), 0u) ==
+                      qw_pdf_page(document, 0u)->dict,
+              "nested child outline title/destination is preserved");
+        next = qw_pdf_dict_get(document, first, "Next");
+        check(next != NULL &&
+                  strcmp(qw_pdf_string_text(
+                             document,
+                             qw_pdf_dict_get(document, next, "Title")),
+                         "Second chapter") == 0 &&
+                  qw_pdf_array_get(
+                      document,
+                      qw_pdf_dict_get(document, next, "Dest"), 0u) ==
+                      qw_pdf_page(document, 1u)->dict,
+              "sibling outline title/destination is preserved and remapped");
+        qw_pdf_close(document);
+    }
+    test_output_free(&output);
+    check(test_output_init(&output) == QW_STATUS_OK,
+          "partial outline split sink");
+    report = qw_report_create();
+    check(qw_pdf_split(QW_PDF_COMPOSE_OUTLINES, 1, 1, NULL, &output.sink,
+                       report) == QW_STATUS_OK &&
+              report != NULL &&
+              report_has_warning(report, "pdf/compose_structure_dropped"),
+          "partial-page split with outlines");
+    qw_report_destroy(report);
+    qw_sink_close(&output.sink);
+    memset(&output.sink, 0, sizeof(output.sink));
+    document = test_open_output(&output, arena);
+    check(document != NULL, "partial outline split output reopens");
+    if (document != NULL) {
+        check(qw_pdf_page_count(document) == 1u,
+              "partial outline split kept one page");
+        check(qw_pdf_dict_get(document, document->root, "Outlines") == NULL,
+              "partial selection drops unmapped outlines");
+        qw_pdf_close(document);
+    }
+    test_output_free(&output);
+}
+
+static void test_named_destination_preservation(QwArena *arena) {
+    const char *paths[2] = {QW_PDF_COMPOSE_NAMED_DESTS,
+                            QW_PDF_COMPOSE_MINIMAL};
+    const char *inline_paths[2] = {QW_PDF_COMPOSE_INLINE_DESTS,
+                                   QW_PDF_COMPOSE_MINIMAL};
+    const char *inline_names_paths[2] = {QW_PDF_COMPOSE_INLINE_NAMES,
+                                          QW_PDF_COMPOSE_MINIMAL};
+    QwTestOutput output;
+    QwPdfDocument *document;
+    QwPdfObj *outlines;
+    QwPdfObj *first;
+    QwPdfObj *second;
+    QwPdfObj *names;
+    QwPdfObj *dests;
+    QwPdfObj *name_array;
+    QwPdfObj *first_dest;
+    QwPdfObj *second_dest;
+    check(test_output_init(&output) == QW_STATUS_OK,
+          "named destination merge sink");
+    check(qw_pdf_merge(paths, 2, NULL, &output.sink, NULL) == QW_STATUS_OK,
+          "merge outlines with named destinations");
+    qw_sink_close(&output.sink);
+    memset(&output.sink, 0, sizeof(output.sink));
+    document = test_open_output(&output, arena);
+    check(document != NULL, "named destination merge output reopens");
+    if (document != NULL) {
+        check(qw_pdf_page_count(document) == 3u,
+              "named destination merge kept three pages");
+        outlines = qw_pdf_dict_get(document, document->root, "Outlines");
+        first = qw_pdf_dict_get(document, outlines, "First");
+        second = qw_pdf_dict_get(document, outlines, "Last");
+        check(first != NULL &&
+                  strcmp(qw_pdf_string_text(
+                             document,
+                             qw_pdf_dict_get(document, first, "Dest")),
+                         "first") == 0 &&
+                  second != NULL &&
+                  strcmp(qw_pdf_string_text(
+                             document,
+                             qw_pdf_dict_get(
+                                 document,
+                                 qw_pdf_dict_get(document, second, "A"),
+                                 "D")),
+                         "second") == 0,
+              "outline destination names survive merge");
+        names = qw_pdf_dict_get(document, document->root, "Names");
+        dests = qw_pdf_dict_get(document, names, "Dests");
+        name_array = qw_pdf_dict_get(document, dests, "Names");
+        check(names != NULL && dests != NULL && name_array != NULL &&
+                  name_array->kind == QW_PDF_ARRAY &&
+                  name_array->value.array.count == 4u,
+              "catalog Names/Dests tree is copied to output");
+        first_dest = qw_pdf_array_get(document, name_array, 1u);
+        second_dest = qw_pdf_array_get(document, name_array, 3u);
+        check(first_dest != NULL && second_dest != NULL &&
+                  strcmp(qw_pdf_string_text(
+                             document,
+                             qw_pdf_array_get(document, name_array, 0u)),
+                         "first") == 0 &&
+                  strcmp(qw_pdf_string_text(
+                             document,
+                             qw_pdf_array_get(document, name_array, 2u)),
+                         "second") == 0 &&
+                  qw_pdf_array_get(document, first_dest, 0u) ==
+                      qw_pdf_page(document, 0u)->dict &&
+                  qw_pdf_array_get(document, second_dest, 0u) ==
+                      qw_pdf_page(document, 1u)->dict,
+              "named destinations remap to composed page objects");
+        qw_pdf_close(document);
+    }
+    test_output_free(&output);
+    check(test_output_init(&output) == QW_STATUS_OK,
+          "inline destination merge sink");
+    check(qw_pdf_merge(inline_paths, 2, NULL, &output.sink, NULL) ==
+              QW_STATUS_OK,
+          "merge outlines with inline Dests dictionary");
+    qw_sink_close(&output.sink);
+    memset(&output.sink, 0, sizeof(output.sink));
+    document = test_open_output(&output, arena);
+    check(document != NULL, "inline destination merge output reopens");
+    if (document != NULL) {
+        check(qw_pdf_page_count(document) == 3u,
+              "inline destination merge kept three pages");
+        dests = qw_pdf_dict_get(document, document->root, "Dests");
+        first_dest = qw_pdf_dict_get(document, dests, "first");
+        second_dest = qw_pdf_dict_get(document, dests, "second");
+        check(dests != NULL && dests->kind == QW_PDF_DICT &&
+                  first_dest != NULL && second_dest != NULL &&
+                  qw_pdf_array_get(document, first_dest, 0u) ==
+                      qw_pdf_page(document, 0u)->dict &&
+                  qw_pdf_array_get(document, second_dest, 0u) ==
+                      qw_pdf_page(document, 1u)->dict,
+              "inline catalog Dests destinations remap to output pages");
+        qw_pdf_close(document);
+    }
+    test_output_free(&output);
+    check(test_output_init(&output) == QW_STATUS_OK,
+          "inline Names/Dests merge sink");
+    check(qw_pdf_merge(inline_names_paths, 2, NULL, &output.sink, NULL) ==
+              QW_STATUS_OK,
+          "merge outlines with inline Names/Dests tree");
+    qw_sink_close(&output.sink);
+    memset(&output.sink, 0, sizeof(output.sink));
+    document = test_open_output(&output, arena);
+    check(document != NULL, "inline Names/Dests merge output reopens");
+    if (document != NULL) {
+        check(qw_pdf_page_count(document) == 3u,
+              "inline Names/Dests merge kept three pages");
+        names = qw_pdf_dict_get(document, document->root, "Names");
+        dests = qw_pdf_dict_get(document, names, "Dests");
+        name_array = qw_pdf_dict_get(document, dests, "Names");
+        first_dest = qw_pdf_array_get(document, name_array, 1u);
+        second_dest = qw_pdf_array_get(document, name_array, 3u);
+        check(names != NULL && dests != NULL && name_array != NULL &&
+                  name_array->kind == QW_PDF_ARRAY &&
+                  name_array->value.array.count == 4u &&
+                  first_dest != NULL && second_dest != NULL &&
+                  qw_pdf_array_get(document, first_dest, 0u) ==
+                      qw_pdf_page(document, 0u)->dict &&
+                  qw_pdf_array_get(document, second_dest, 0u) ==
+                      qw_pdf_page(document, 1u)->dict,
+              "inline Names/Dests tree remaps to output pages");
+        qw_pdf_close(document);
+    }
+    test_output_free(&output);
+}
+
 int main(void) {
     QwArena *arena = qw_arena_create(4096);
     if (arena == NULL) {
@@ -232,6 +511,8 @@ int main(void) {
     test_split(arena);
     test_split_all(arena);
     test_errors();
+    test_outline_preservation(arena);
+    test_named_destination_preservation(arena);
     qw_arena_destroy(arena);
     if (failures != 0) {
         fprintf(stderr, "pdf_compose_test: %d failure(s)\n", failures);

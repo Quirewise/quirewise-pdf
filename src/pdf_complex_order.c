@@ -11,9 +11,11 @@
  * levels on the painted sequence and L2 reverses it into reading order.
  * Since L2 is an involution, applying it to the painted (visual) sequence is
  * the inverse of the display reorder.  Numbers (EN/AN) keep their own LTR
- * order at even level; RTL clusters get an odd level.  Explicit embedding and
- * isolate controls, N0 bracket pairs, L1 trailing whitespace and mirroring
- * are not implemented (no glyph is reshaped or mirrored by T10).
+ * order at even level; RTL clusters get an odd level.  N0 bracket pairs are
+ * resolved with the Unicode paired-bracket data when the Unicode package is
+ * enabled. Explicit embedding and isolate controls, L1 trailing whitespace
+ * and mirroring are not implemented (no glyph is reshaped or mirrored by
+ * T10).
  *
  * Indic reorder covers the single pre-base vowel sign painted directly
  * before its base consonant: the sign is moved after that consonant in
@@ -74,14 +76,24 @@ static uint8_t complex_cluster_class(const QwComplexOrderCluster *cluster,
 }
 
 /* UAX #9 subset: levels (I1/I2) and L2 reversal on the painted sequence. */
-static void complex_bidi_resolve(const uint8_t *classes, size_t count,
+static void complex_bidi_resolve(const QwComplexOrderCluster *clusters,
+                                 const uint8_t *classes, size_t count,
                                  uint8_t *levels, uint32_t *logical) {
     int base = 0; /* 0 = LTR, 1 = RTL */
     size_t index;
     int prev_strong = 0; /* 0 none, 1 L, 2 R */
     uint8_t *types = (uint8_t *)malloc(count * sizeof(uint8_t));
+    size_t *opens = (size_t *)malloc(count * sizeof(size_t));
     if (types == NULL) {
         /* Cannot allocate the work array; fall back to paint order, LTR. */
+        for (index = 0u; index < count; ++index) {
+            levels[index] = 0u;
+            logical[index] = (uint32_t)index;
+        }
+        return;
+    }
+    if (opens == NULL) {
+        free(types);
         for (index = 0u; index < count; ++index) {
             levels[index] = 0u;
             logical[index] = (uint32_t)index;
@@ -108,6 +120,113 @@ static void complex_bidi_resolve(const uint8_t *classes, size_t count,
         } else if (types[index] == QW_COMPLEX_BIDI_EN &&
                    prev_strong == 1) {
             types[index] = QW_COMPLEX_BIDI_L;
+        }
+    }
+    /* N0 (bracketed strong-type resolution), using the paired-bracket data
+     * when the Unicode package is available. Pairs are handled as they close
+     * (innermost first); outer pairs see the types resolved for inner pairs. */
+    {
+        size_t open_count = 0u;
+        for (index = 0u; index < count; ++index) {
+            uint32_t paired = 0u;
+            int kind = 0;
+            if (clusters[index].scalar_count != 1u ||
+                clusters[index].scalars == NULL) {
+                continue;
+            }
+            kind = qw_pdf_complex_bidi_bracket(clusters[index].scalars[0],
+                                               &paired);
+            if (kind == 1) {
+                opens[open_count++] = index;
+            } else if (kind == 2) {
+                size_t cursor = open_count;
+                while (cursor > 0u) {
+                    cursor--;
+                    if (clusters[opens[cursor]].scalar_count == 1u &&
+                        clusters[opens[cursor]].scalars != NULL &&
+                        clusters[opens[cursor]].scalars[0] == paired) {
+                        size_t open_index = opens[cursor];
+                        size_t scan;
+                        int has_embedded = 0;
+                        int has_opposite = 0;
+                        int embedded = base != 0 ? 2 : 1;
+                        int opposite = embedded == 2 ? 1 : 2;
+                        for (scan = open_index + 1u; scan < index; scan++) {
+                            uint8_t type = types[scan];
+                            int strong = 0;
+                            if (type == QW_COMPLEX_BIDI_L) {
+                                strong = 1;
+                            } else if (type == QW_COMPLEX_BIDI_R ||
+                                       type == QW_COMPLEX_BIDI_EN ||
+                                       type == QW_COMPLEX_BIDI_AN) {
+                                strong = 2;
+                            }
+                            if (strong == embedded) {
+                                has_embedded = 1;
+                                break;
+                            } else if (strong != 0) {
+                                has_opposite = 1;
+                            }
+                        }
+                        open_count = cursor;
+                        if (has_embedded) {
+                            types[open_index] =
+                                (uint8_t)(embedded == 1 ? QW_COMPLEX_BIDI_L
+                                                        : QW_COMPLEX_BIDI_R);
+                            types[index] = types[open_index];
+                        } else if (has_opposite) {
+                            int previous = 0;
+                            int following = 0;
+                            for (scan = open_index; scan > 0u; scan--) {
+                                uint8_t type = types[scan - 1u];
+                                if (type == QW_COMPLEX_BIDI_L) {
+                                    previous = 1;
+                                    break;
+                                }
+                                if (type == QW_COMPLEX_BIDI_R ||
+                                    type == QW_COMPLEX_BIDI_EN ||
+                                    type == QW_COMPLEX_BIDI_AN) {
+                                    previous = 2;
+                                    break;
+                                }
+                            }
+                            if (previous == 0) previous = embedded;
+                            if (previous != embedded) {
+                                types[open_index] =
+                                    (uint8_t)(opposite == 1
+                                                  ? QW_COMPLEX_BIDI_L
+                                                  : QW_COMPLEX_BIDI_R);
+                                types[index] = types[open_index];
+                            } else {
+                                for (scan = index + 1u; scan < count; scan++) {
+                                    uint8_t type = types[scan];
+                                    if (type == QW_COMPLEX_BIDI_L) {
+                                        following = 1;
+                                        break;
+                                    }
+                                    if (type == QW_COMPLEX_BIDI_R ||
+                                        type == QW_COMPLEX_BIDI_EN ||
+                                        type == QW_COMPLEX_BIDI_AN) {
+                                        following = 2;
+                                        break;
+                                    }
+                                }
+                                if (following == 0) following = embedded;
+                                types[open_index] =
+                                    (uint8_t)(following != embedded
+                                                  ? (opposite == 1
+                                                         ? QW_COMPLEX_BIDI_L
+                                                         : QW_COMPLEX_BIDI_R)
+                                                  : (embedded == 1
+                                                         ? QW_COMPLEX_BIDI_L
+                                                         : QW_COMPLEX_BIDI_R));
+                                types[index] = types[open_index];
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
         }
     }
     /* N1/N2: neutrals take the surrounding strong type (EN/AN count as R)
@@ -177,6 +296,7 @@ static void complex_bidi_resolve(const uint8_t *classes, size_t count,
             }
         }
     }
+    free(opens);
     free(types);
     /* L2: reverse contiguous runs at each level from the highest down to 1.
      * The painted sequence is the display order; applying L2 to it yields
@@ -394,7 +514,8 @@ int qw_pdf_complex_order_runs(QwArena *arena, QwReport *report,
                 has_indic = 0;
             }
             if (has_rtl) {
-                complex_bidi_resolve(&classes[run_start], run_count,
+                complex_bidi_resolve(&clusters[run_start],
+                                     &classes[run_start], run_count,
                                      &levels[run_start],
                                      &logical_local[run_start]);
                 for (k = 0u; k < run_count; ++k) {

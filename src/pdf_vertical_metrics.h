@@ -52,6 +52,10 @@ typedef enum QwPdfVerticalMetricSource {
     QW_PDF_VERTICAL_METRIC_DW2 = 2
 } QwPdfVerticalMetricSource;
 
+#ifdef QUIREWISE_PDF_USE_LAYOUT
+#include "quirewise/layout/layout.h"
+typedef QwLayoutVerticalEntry QwPdfW2Entry;
+#else
 typedef struct QwPdfW2Entry {
     uint32_t first;
     uint32_t last;
@@ -59,6 +63,7 @@ typedef struct QwPdfW2Entry {
     double v1x; /* position vector x, 1/1000 em */
     double v1y; /* position vector y, 1/1000 em */
 } QwPdfW2Entry;
+#endif
 
 typedef struct QwPdfVerticalMetrics {
     int is_type0;

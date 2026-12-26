@@ -1109,6 +1109,17 @@ static int mapping_decode_core(QwPdfFontMapping *mapping,
                 return status;
             }
             code_length = length;
+            /* CMap code lengths are bounded by at most four bytes. Reject a
+             * malformed/desynchronised decoder result before using it as a
+             * source/output span or writing record->code_bytes[0..3]. */
+            if (code_length == 0u ||
+                code_length > sizeof(record->code_bytes)) {
+                mapping_error_location(error, token_offset, offset);
+                return mapping_fail(error, QW_STATUS_ERR_FORMAT,
+                                    QW_PDF_MAPPING_ERROR_CMAP_FORMAT,
+                                    "decoded CMap code length is outside 1..4",
+                                    NULL);
+            }
         }
         last = offset + code_length - 1u;
         if (source != NULL) {

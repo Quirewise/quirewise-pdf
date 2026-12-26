@@ -34,6 +34,7 @@ int qw_pdf_complex_is_indic(uint32_t scalar);
 int qw_pdf_complex_is_prebase_matra(uint32_t scalar);
 int qw_pdf_complex_is_indic_base(uint32_t scalar);
 int qw_pdf_complex_bidi_class(uint32_t scalar);
+int qw_pdf_complex_bidi_bracket(uint32_t scalar, uint32_t *paired_scalar);
 
 /* U+FB00..U+FB06 -> f/fi/ffi/fl/ffl/st; returns 1 when `scalar` is one of
  * the Latin ligature presentation forms. */

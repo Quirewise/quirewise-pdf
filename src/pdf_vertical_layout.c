@@ -8,6 +8,7 @@
 #include <math.h>
 #include <string.h>
 
+#ifndef QUIREWISE_PDF_USE_LAYOUT
 static QwPdfLayoutMatrix v_concat(const QwPdfLayoutMatrix *first,
                                   const QwPdfLayoutMatrix *second) {
     QwPdfLayoutMatrix r;
@@ -27,11 +28,76 @@ static QwPdfLayoutPoint v_apply(const QwPdfLayoutMatrix *m, double x,
     p.y = m->b * x + m->d * y + m->f;
     return p;
 }
+#endif
 
 void qw_pdf_vertical_place(const QwPdfTextState *state, double w0_1000,
                            int is_word_space,
                            const QwPdfVerticalGlyphMetric *metric,
                            QwPdfVerticalPlacement *out) {
+#ifdef QUIREWISE_PDF_USE_LAYOUT
+    QwlVerticalState independent;
+    QwLayoutVerticalMetric independent_metric;
+    QwlVerticalPlacement result;
+    int i, valid = state != NULL && metric != NULL;
+    if (out == NULL) return;
+    if (valid) {
+        independent.ctm.a = state->ctm.a; independent.ctm.b = state->ctm.b;
+        independent.ctm.c = state->ctm.c; independent.ctm.d = state->ctm.d;
+        independent.ctm.e = state->ctm.e; independent.ctm.f = state->ctm.f;
+        independent.text_matrix.a = state->text_matrix.a;
+        independent.text_matrix.b = state->text_matrix.b;
+        independent.text_matrix.c = state->text_matrix.c;
+        independent.text_matrix.d = state->text_matrix.d;
+        independent.text_matrix.e = state->text_matrix.e;
+        independent.text_matrix.f = state->text_matrix.f;
+        independent.font_size = state->font_size;
+        independent.char_spacing = state->char_spacing;
+        independent.word_spacing = state->word_spacing;
+        independent.horizontal_scale = state->horizontal_scale;
+        independent.rise = state->rise;
+        independent_metric.w1y = metric->w1y;
+        independent_metric.v1x = metric->v1x;
+        independent_metric.v1y = metric->v1y;
+        independent_metric.v1x_from_width = metric->v1x_from_width;
+        independent_metric.source = (QwLayoutVerticalSource)metric->source;
+    }
+    qwl_vertical_place(valid ? &independent : NULL, w0_1000, is_word_space,
+                       valid ? &independent_metric : NULL, &result);
+    memset(out, 0, sizeof(*out));
+    out->placement.matrix.a = result.placement.matrix.a;
+    out->placement.matrix.b = result.placement.matrix.b;
+    out->placement.matrix.c = result.placement.matrix.c;
+    out->placement.matrix.d = result.placement.matrix.d;
+    out->placement.matrix.e = result.placement.matrix.e;
+    out->placement.matrix.f = result.placement.matrix.f;
+    out->placement.origin.x = result.placement.origin.x;
+    out->placement.origin.y = result.placement.origin.y;
+    out->placement.baseline.dx = result.placement.baseline.dx;
+    out->placement.baseline.dy = result.placement.baseline.dy;
+    out->placement.advance.dx = result.placement.advance.dx;
+    out->placement.advance.dy = result.placement.advance.dy;
+    out->placement.up.dx = result.placement.up.dx;
+    out->placement.up.dy = result.placement.up.dy;
+    for (i = 0; i < 4; i++) {
+        out->placement.selection_quad.corner[i].x =
+            result.placement.selection_quad.corner[i].x;
+        out->placement.selection_quad.corner[i].y =
+            result.placement.selection_quad.corner[i].y;
+    }
+    out->placement.advance_text = result.placement.advance_text;
+    out->placement.advance_em = result.placement.advance_em;
+    out->placement.width_1000 = result.placement.width_1000;
+    out->vertical_origin.x = result.vertical_origin.x;
+    out->vertical_origin.y = result.vertical_origin.y;
+    out->horizontal_origin.x = result.horizontal_origin.x;
+    out->horizontal_origin.y = result.horizontal_origin.y;
+    out->w0_1000 = result.w0_1000;
+    out->w1y_1000 = result.w1y_1000;
+    out->v1x_1000 = result.v1x_1000;
+    out->v1y_1000 = result.v1y_1000;
+    out->direction = (QwPdfLayoutDirection)result.direction;
+    return;
+#else
     QwPdfLayoutMatrix combined;
     QwPdfLayoutMatrix scale;
     QwPdfLayoutMatrix glyph_matrix;
@@ -144,4 +210,5 @@ void qw_pdf_vertical_place(const QwPdfTextState *state, double w0_1000,
         out->placement.selection_quad.corner[0].x + cross.dx;
     out->placement.selection_quad.corner[3].y =
         out->placement.selection_quad.corner[0].y + cross.dy;
+#endif
 }

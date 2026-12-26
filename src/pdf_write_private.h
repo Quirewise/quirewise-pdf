@@ -10,6 +10,11 @@
 #include "quirewise/pdf/internal/pdf_internal.h"
 #include "font/pdf_font.h"
 
+#if defined(QUIREWISE_PDF_USE_FONT) && defined(QUIREWISE_PDF_USE_SHAPING) && \
+    defined(QUIREWISE_PDF_USE_LAYOUT)
+#define QW_PDFW_FORWARD_SHAPING 1
+#endif
+
 #if defined(__GNUC__) && !defined(_WIN32)
 #define QW_PDF_WRITE_LOCAL __attribute__((visibility("hidden")))
 #else
@@ -49,6 +54,12 @@ typedef struct QwPdfWImage {
     int bits;       /* 8 (default) or 16 (lossless PNG samples) */
 } QwPdfWImage;
 
+typedef struct QwPdfWBookmark {
+    char *title;
+    int level;
+    size_t page_index;
+} QwPdfWBookmark;
+
 typedef struct QwPdfWriter {
     QwArena *arena;
     QwReport *report;
@@ -56,11 +67,18 @@ typedef struct QwPdfWriter {
     size_t page_count;
     QwPdfWImage *images;
     size_t image_count;
+    QwPdfWBookmark *bookmarks;
+    size_t bookmark_count;
     double cursor_x;
     double cursor_y;
     int warned_image;
     int warned_glyph;
+    int flow_columns;
     int pdfa;
+#ifdef QW_PDFW_FORWARD_SHAPING
+    struct QwPdfWGlyphs *flow_glyphs;
+    int shaped;
+#endif
 } QwPdfWriter;
 
 typedef struct QwPdfWGlyphs {
@@ -110,11 +128,21 @@ QW_PDF_WRITE_LOCAL void qw_pdfw_collect_cjk_flow(const QwFlowView *flow,
                                                  QwPdfWGlyphs *glyphs);
 QW_PDF_WRITE_LOCAL void qw_pdfw_collect_flow(const QwFlowView *flow,
                                              QwPdfWGlyphs *glyphs);
+#ifdef QUIREWISE_PDF_USE_UNICODE_NORMALIZATION
+QW_PDF_WRITE_LOCAL QwFlowView *qw_pdfw_normalize_flow(QwArena *arena,
+                                                      const QwFlowView *flow);
+#endif
 QW_PDF_WRITE_LOCAL int qw_pdfw_string(QwBuffer *out, const char *text,
                                       int *lossy);
 QW_PDF_WRITE_LOCAL int qw_pdfw_new_page(QwPdfWriter *writer);
-QW_PDF_WRITE_LOCAL int qw_pdfw_block(QwPdfWriter *writer, const QwBlock *block,
-                                     double *y);
+#ifdef QUIREWISE_PDF_USE_LAYOUT
+QW_PDF_WRITE_LOCAL int qw_pdfw_columns(QwPdfWriter *writer,
+                                       const QwBlock *blocks, size_t count,
+                                       double *y);
+#endif
+QW_PDF_WRITE_LOCAL int qw_pdfw_block(QwPdfWriter *writer,
+                                     const QwBlock *blocks, size_t block_count,
+                                     size_t index, double *y);
 
 /* Positioned PDF dialect helpers shared with pdf_ir.c. */
 QW_PDF_WRITE_LOCAL int qw_pdfw_document_write(

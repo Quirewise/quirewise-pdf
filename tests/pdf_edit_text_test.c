@@ -1409,6 +1409,9 @@ static void test_m2_text_and_image_edit(void) {
             }
             free(stream_data);
         }
+        /* The raw parser owns per-page content buffers; release it before
+         * the arena it was opened with goes away. */
+        if (out_doc != NULL) qw_pdf_close(out_doc);
         qw_arena_destroy(out_arena);
     }
 

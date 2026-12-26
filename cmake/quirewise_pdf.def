@@ -1,5 +1,7 @@
 LIBRARY quirewise_pdf
 EXPORTS
+    quirewise_pdf_provider
+    quirewise_pdf_register
     qw_pdf_analyze_page
     qw_pdf_array_get
     qw_pdf_build_reading_order

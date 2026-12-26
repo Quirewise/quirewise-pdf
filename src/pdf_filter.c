@@ -68,6 +68,12 @@ QW_PDF_FILTER_LOCAL int qw_pdf_decode_ascii85(const uint8_t *data, size_t size,
         if (c < '!' || c > 'u') {
             return QW_STATUS_ERR_FORMAT;
         }
+        /* Reject a 5-character group whose base-85 value does not fit in
+         * 32 bits (for example "uuuuu" is 85^5-1 > UINT32_MAX) instead of
+         * letting the uint32_t multiply wrap and emitting wrong bytes. */
+        if (tuple > (0xFFFFFFFFu - (uint32_t)(c - '!')) / 85u) {
+            return QW_STATUS_ERR_FORMAT;
+        }
         tuple = tuple * 85u + (uint32_t)(c - '!');
         count++;
         if (count == 5) {
@@ -83,10 +89,18 @@ QW_PDF_FILTER_LOCAL int qw_pdf_decode_ascii85(const uint8_t *data, size_t size,
             count = 0;
         }
     }
+    if (count == 1) {
+        /* A final group must hold 2..4 characters; one lone character used
+         * to be dropped silently. */
+        return QW_STATUS_ERR_FORMAT;
+    }
     if (count > 1) {
         uint8_t bytes[4];
         int i2;
         for (i2 = count; i2 < 5; i2++) {
+            if (tuple > (0xFFFFFFFFu - 84u) / 85u) {
+                return QW_STATUS_ERR_FORMAT;
+            }
             tuple = tuple * 85u + 84u;
         }
         bytes[0] = (uint8_t)((tuple >> 24) & 0xFFu);
@@ -237,6 +251,34 @@ QW_PDF_FILTER_LOCAL int qw_pdf_decode_runlength(const uint8_t *data, size_t size
     return QW_STATUS_OK;
 }
 
+static unsigned qw_pdf_tiff_get_sample(const uint8_t *row, size_t index,
+                                       int bits) {
+    size_t bit = index * (size_t)bits;
+    unsigned value = 0u;
+    int i;
+    for (i = 0; i < bits; ++i) {
+        value = (value << 1u) |
+                ((row[(bit + (size_t)i) / 8u] >>
+                  (7u - ((bit + (size_t)i) % 8u))) & 1u);
+    }
+    return value;
+}
+
+static void qw_pdf_tiff_set_sample(uint8_t *row, size_t index, int bits,
+                                   unsigned value) {
+    size_t bit = index * (size_t)bits;
+    int i;
+    for (i = 0; i < bits; ++i) {
+        size_t at = bit + (size_t)i;
+        uint8_t mask = (uint8_t)(1u << (7u - (at % 8u)));
+        if (((value >> (unsigned)(bits - 1 - i)) & 1u) != 0u) {
+            row[at / 8u] |= mask;
+        } else {
+            row[at / 8u] &= (uint8_t)~mask;
+        }
+    }
+}
+
 QW_PDF_FILTER_LOCAL int qw_pdf_apply_png_predictor(QwPdfDocument *document, QwPdfObj *params,
                                       QwBuffer *data, QwBuffer *out) {
     long long predictor = 1;
@@ -260,15 +302,29 @@ QW_PDF_FILTER_LOCAL int qw_pdf_apply_png_predictor(QwPdfDocument *document, QwPd
                    ? QW_STATUS_OK
                    : QW_STATUS_ERR_OUT_OF_MEMORY;
     }
-    if (predictor != 10 && predictor != 11 && predictor != 12 &&
-        predictor != 13 && predictor != 14 && predictor != 15) {
+    if (predictor != 2 &&
+        (predictor < 10 || predictor > 15)) {
         return QW_STATUS_ERR_UNSUPPORTED;
     }
-    if (colors < 1 || colors > 4 || bits != 8 || columns < 1) {
+    if (colors < 1 || colors > 4 || columns < 1 ||
+        !(bits == 1 || bits == 2 || bits == 4 || bits == 8 || bits == 16)) {
         return QW_STATUS_ERR_UNSUPPORTED;
     }
-    row_bytes = (size_t)(columns * colors);
-    rows = data->size / (row_bytes + 1u);
+    /* A hostile /DecodeParms /Columns must neither overflow (columns*colors)
+     * nor let row_bytes+1 wrap. Cap one predictor row at half of SIZE_MAX
+     * bytes (valid streams are far below that) and treat anything larger as
+     * an unsupported predictor, like the other out-of-range parameters. */
+    if ((unsigned long long)columns >
+        (unsigned long long)(SIZE_MAX / 2u) / (unsigned long long)colors /
+            (unsigned long long)bits) {
+        return QW_STATUS_ERR_UNSUPPORTED;
+    }
+    row_bytes = (size_t)(((unsigned long long)columns *
+                          (unsigned long long)colors *
+                          (unsigned long long)bits + 7u) / 8u);
+    if (row_bytes > SIZE_MAX / 2u) {
+        return QW_STATUS_ERR_UNSUPPORTED;
+    }
     previous = (uint8_t *)calloc(row_bytes, 1);
     current = (uint8_t *)malloc(row_bytes);
     if (previous == NULL || current == NULL) {
@@ -276,6 +332,59 @@ QW_PDF_FILTER_LOCAL int qw_pdf_apply_png_predictor(QwPdfDocument *document, QwPd
         free(current);
         return QW_STATUS_ERR_OUT_OF_MEMORY;
     }
+    if (predictor == 2) {
+        if (data->size % row_bytes != 0u) {
+            free(previous);
+            free(current);
+            return QW_STATUS_ERR_FORMAT;
+        }
+        rows = data->size / row_bytes;
+        for (row = 0; row < rows; row++) {
+            size_t i;
+            memcpy(current, data->data + row * row_bytes, row_bytes);
+            if (bits == 8) {
+                for (i = (size_t)colors; i < row_bytes; i++) {
+                    current[i] =
+                        (uint8_t)(current[i] + current[i - (size_t)colors]);
+                }
+            } else if (bits == 16) {
+                size_t samples = (size_t)columns * (size_t)colors;
+                for (i = (size_t)colors; i < samples; i++) {
+                    size_t offset = i * 2u;
+                    size_t previous_offset = (i - (size_t)colors) * 2u;
+                    uint16_t value =
+                        (uint16_t)((current[offset] << 8) |
+                                   current[offset + 1u]) +
+                        (uint16_t)((current[previous_offset] << 8) |
+                                   current[previous_offset + 1u]);
+                    current[offset] = (uint8_t)(value >> 8);
+                    current[offset + 1u] = (uint8_t)value;
+                }
+            } else {
+                size_t samples = (size_t)columns * (size_t)colors;
+                unsigned mask = (1u << (unsigned)bits) - 1u;
+                for (i = (size_t)colors; i < samples; i++) {
+                    unsigned value =
+                        (qw_pdf_tiff_get_sample(current, i, (int)bits) +
+                         qw_pdf_tiff_get_sample(current, i - (size_t)colors,
+                                                (int)bits)) &
+                        mask;
+                    qw_pdf_tiff_set_sample(current, i, (int)bits, value);
+                }
+            }
+            if (qw_buffer_append(out, current, row_bytes) != QW_STATUS_OK) {
+                free(previous);
+                free(current);
+                return QW_STATUS_ERR_OUT_OF_MEMORY;
+            }
+        }
+        free(previous);
+        free(current);
+        return QW_STATUS_OK;
+    }
+    rows = data->size / (row_bytes + 1u);
+    {
+        size_t bpp = ((size_t)colors * (size_t)bits + 7u) / 8u;
     for (row = 0; row < rows; row++) {
         const uint8_t *source = data->data + row * (row_bytes + 1u);
         uint8_t filter = source[0];
@@ -285,8 +394,8 @@ QW_PDF_FILTER_LOCAL int qw_pdf_apply_png_predictor(QwPdfDocument *document, QwPd
         case 0:
             break;
         case 1:
-            for (i = 1; i < row_bytes; i++) {
-                current[i] = (uint8_t)(current[i] + current[i - 1u]);
+            for (i = bpp; i < row_bytes; i++) {
+                current[i] = (uint8_t)(current[i] + current[i - bpp]);
             }
             break;
         case 2:
@@ -296,16 +405,16 @@ QW_PDF_FILTER_LOCAL int qw_pdf_apply_png_predictor(QwPdfDocument *document, QwPd
             break;
         case 3:
             for (i = 0; i < row_bytes; i++) {
-                int left = i > 0 ? current[i - 1u] : 0;
+                int left = i >= bpp ? current[i - bpp] : 0;
                 current[i] = (uint8_t)(current[i] +
                                        ((left + previous[i]) >> 1));
             }
             break;
         case 4:
             for (i = 0; i < row_bytes; i++) {
-                int left = i > 0 ? current[i - 1u] : 0;
+                int left = i >= bpp ? current[i - bpp] : 0;
                 int up = previous[i];
-                int up_left = i > 0 ? previous[i - 1u] : 0;
+                int up_left = i >= bpp ? previous[i - bpp] : 0;
                 int p = left + up - up_left;
                 int pa = abs(p - left);
                 int pb = abs(p - up);
@@ -328,8 +437,8 @@ QW_PDF_FILTER_LOCAL int qw_pdf_apply_png_predictor(QwPdfDocument *document, QwPd
         }
         memcpy(previous, current, row_bytes);
     }
+    }
     free(previous);
     free(current);
     return QW_STATUS_OK;
 }
-
