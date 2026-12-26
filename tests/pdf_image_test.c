@@ -5,6 +5,7 @@
 
 #include "quirewise/core/core.h"
 #include "quirewise/pdf/pdf.h"
+#include "quirewise/png/png.h"
 
 static const char *qw_pdf_fixture_path(const char *name) {
     static char buffers[8][1024];
@@ -332,6 +333,113 @@ static int check_image(const char *path, const char *media_type,
     return check_image_named(path, media_type, first, second);
 }
 
+static int check_image_rgb_pattern(const char *path) {
+    QwDocument *document = NULL;
+    const QwFixedBlock *block = first_image_block(path, &document);
+    uint8_t *pixels = NULL;
+    uint32_t width = 0u;
+    uint32_t height = 0u;
+    int ok = 0;
+    size_t i;
+    if (block == NULL) {
+        qw_document_free(document);
+        return fail("raw predictor fixture has no Fixed image block");
+    }
+    if (qwpng_decode_rgb8(block->image.data, block->image.size, &pixels,
+                          &width, &height) != QW_STATUS_OK ||
+        width != 4u || height != 4u || pixels == NULL) {
+        qw_document_free(document);
+        return fail("raw predictor PNG payload did not decode");
+    }
+    for (i = 0u; i < 16u; i++) {
+        size_t x = i % 4u;
+        size_t y = i / 4u;
+        if (pixels[i * 3u] != (uint8_t)(x * 60u) ||
+            pixels[i * 3u + 1u] != (uint8_t)(y * 60u) ||
+            pixels[i * 3u + 2u] != (uint8_t)((x + y) * 30u)) {
+            ok = 0;
+            break;
+        }
+        ok = 1;
+    }
+    qwpng_free(pixels);
+    qw_document_free(document);
+    if (!ok) {
+        return fail("raw predictor PNG pixels differ from source samples");
+    }
+    return 0;
+}
+
+static int check_image_4bit_pattern(const char *path) {
+    QwDocument *document = NULL;
+    const QwFixedBlock *block = first_image_block(path, &document);
+    uint8_t *pixels = NULL;
+    uint32_t width = 0u;
+    uint32_t height = 0u;
+    int ok = 1;
+    size_t i;
+    if (block == NULL) {
+        qw_document_free(document);
+        return fail("4-bit predictor fixture has no Fixed image block");
+    }
+    if (qwpng_decode_rgb8(block->image.data, block->image.size, &pixels,
+                          &width, &height) != QW_STATUS_OK ||
+        width != 4u || height != 4u || pixels == NULL) {
+        qw_document_free(document);
+        return fail("4-bit predictor PNG payload did not decode");
+    }
+    for (i = 0u; i < 16u; i++) {
+        uint8_t expected = (uint8_t)((i % 4u) * 85u);
+        if (pixels[i * 3u] != expected ||
+            pixels[i * 3u + 1u] != expected ||
+            pixels[i * 3u + 2u] != expected) {
+            ok = 0;
+            break;
+        }
+    }
+    qwpng_free(pixels);
+    qw_document_free(document);
+    if (!ok) {
+        return fail("4-bit predictor PNG pixels differ from source samples");
+    }
+    return 0;
+}
+
+static int check_image_packed_gray_pattern(const char *path, unsigned mask) {
+    QwDocument *document = NULL;
+    const QwFixedBlock *block = first_image_block(path, &document);
+    uint8_t *pixels = NULL;
+    uint32_t width = 0u;
+    uint32_t height = 0u;
+    int ok = 1;
+    size_t i;
+    if (block == NULL) {
+        qw_document_free(document);
+        return fail("packed gray predictor fixture has no Fixed image block");
+    }
+    if (qwpng_decode_rgb8(block->image.data, block->image.size, &pixels,
+                          &width, &height) != QW_STATUS_OK ||
+        width != 8u || height != 4u || pixels == NULL) {
+        qw_document_free(document);
+        return fail("packed gray predictor PNG payload did not decode");
+    }
+    for (i = 0u; i < 32u; i++) {
+        uint8_t expected = (uint8_t)(((i % 8u) & mask) * 255u / mask);
+        if (pixels[i * 3u] != expected ||
+            pixels[i * 3u + 1u] != expected ||
+            pixels[i * 3u + 2u] != expected) {
+            ok = 0;
+            break;
+        }
+    }
+    qwpng_free(pixels);
+    qw_document_free(document);
+    if (!ok) {
+        return fail("packed gray predictor PNG pixels differ from source samples");
+    }
+    return 0;
+}
+
 static int check_page_size(const char *path, double width, double height) {
     QwReadOptions options;
     QwSource source;
@@ -459,6 +567,88 @@ int main(void) {
         return 1;
     }
     if (check_image(QW_PDF_IMAGE_RGB16, "image/png", 0x89u, 'P') != 0) {
+        return 1;
+    }
+    /* FlateDecode raw DeviceRGB with a PNG Up predictor is decoded before
+     * wrapping the samples in a PNG payload. */
+    if (check_image(QW_PDF_FIXTURE_PATH("image-raw-flate-predictor.pdf"),
+                    "image/png", 0x89u, 'P') != 0 ||
+        check_image_rgb_pattern(QW_PDF_FIXTURE_PATH(
+            "image-raw-flate-predictor.pdf")) != 0) {
+        return 1;
+    }
+    /* PNG Sub filter uses bytes-per-pixel distance (Colors * Bits / 8). */
+    if (check_image(QW_PDF_FIXTURE_PATH("image-raw-flate-png-sub-predictor.pdf"),
+                    "image/png", 0x89u, 'P') != 0 ||
+        check_image_rgb_pattern(QW_PDF_FIXTURE_PATH(
+            "image-raw-flate-png-sub-predictor.pdf")) != 0) {
+        return 1;
+    }
+    /* Packed 4-bit PNG predictor samples: 12 bits/pixel => bpp=2 bytes. */
+    if (check_image(QW_PDF_FIXTURE_PATH("image-raw-flate-png-sub4-predictor.pdf"),
+                    "image/png", 0x89u, 'P') != 0 ||
+        check_image_4bit_pattern(QW_PDF_FIXTURE_PATH(
+            "image-raw-flate-png-sub4-predictor.pdf")) != 0) {
+        return 1;
+    }
+    /* Rows exercise all four PNG filters (Sub/Up/Average/Paeth) with bpp=3. */
+    if (check_image(QW_PDF_FIXTURE_PATH("image-raw-flate-png-filters.pdf"),
+                    "image/png", 0x89u, 'P') != 0 ||
+        check_image_rgb_pattern(QW_PDF_FIXTURE_PATH(
+            "image-raw-flate-png-filters.pdf")) != 0) {
+        return 1;
+    }
+    /* PNG Sub with 16-bit RGB samples: bpp=6 bytes. */
+    if (check_image(QW_PDF_FIXTURE_PATH("image-raw-flate-png-sub16-predictor.pdf"),
+                    "image/png", 0x89u, 'P') != 0 ||
+        check_image_rgb_pattern(QW_PDF_FIXTURE_PATH(
+            "image-raw-flate-png-sub16-predictor.pdf")) != 0) {
+        return 1;
+    }
+    /* Lowest packed sample widths for TIFF (1-bit) and PNG Sub (2-bit). */
+    if (check_image(QW_PDF_FIXTURE_PATH("image-raw-flate-tiff1-predictor.pdf"),
+                    "image/png", 0x89u, 'P') != 0 ||
+        check_image_packed_gray_pattern(QW_PDF_FIXTURE_PATH(
+            "image-raw-flate-tiff1-predictor.pdf"), 1u) != 0) {
+        return 1;
+    }
+    if (check_image(QW_PDF_FIXTURE_PATH("image-raw-flate-png-sub2-predictor.pdf"),
+                    "image/png", 0x89u, 'P') != 0 ||
+        check_image_packed_gray_pattern(QW_PDF_FIXTURE_PATH(
+            "image-raw-flate-png-sub2-predictor.pdf"), 3u) != 0) {
+        return 1;
+    }
+    if (check_image(QW_PDF_FIXTURE_PATH("image-raw-flate-tiff2-predictor.pdf"),
+                    "image/png", 0x89u, 'P') != 0 ||
+        check_image_packed_gray_pattern(QW_PDF_FIXTURE_PATH(
+            "image-raw-flate-tiff2-predictor.pdf"), 3u) != 0) {
+        return 1;
+    }
+    if (check_image(QW_PDF_FIXTURE_PATH("image-raw-flate-png-sub1-predictor.pdf"),
+                    "image/png", 0x89u, 'P') != 0 ||
+        check_image_packed_gray_pattern(QW_PDF_FIXTURE_PATH(
+            "image-raw-flate-png-sub1-predictor.pdf"), 1u) != 0) {
+        return 1;
+    }
+    /* FlateDecode raw DeviceRGB with a TIFF horizontal predictor (2). */
+    if (check_image(QW_PDF_FIXTURE_PATH("image-raw-flate-tiff-predictor.pdf"),
+                    "image/png", 0x89u, 'P') != 0 ||
+        check_image_rgb_pattern(QW_PDF_FIXTURE_PATH(
+            "image-raw-flate-tiff-predictor.pdf")) != 0) {
+        return 1;
+    }
+    /* The same TIFF horizontal predictor with 16-bit DeviceRGB samples. */
+    if (check_image(QW_PDF_FIXTURE_PATH("image-raw-flate-tiff16-predictor.pdf"),
+                    "image/png", 0x89u, 'P') != 0 ||
+        check_image_rgb_pattern(QW_PDF_FIXTURE_PATH(
+            "image-raw-flate-tiff16-predictor.pdf")) != 0) {
+        return 1;
+    }
+    /* Packed 4-bit TIFF samples use the same horizontal predictor. */
+    if (check_image(QW_PDF_FIXTURE_PATH("image-raw-flate-tiff4-predictor.pdf"),
+                    "image/png", 0x89u, 'P') != 0 ||
+        check_image_4bit_pattern(QW_PDF_FIXTURE_PATH(
+            "image-raw-flate-tiff4-predictor.pdf")) != 0) {
         return 1;
     }
     /* Indexed palettes (8-bit and packed 1-bit) and /Decode inversion. */

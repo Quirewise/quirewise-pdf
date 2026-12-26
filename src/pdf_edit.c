@@ -3625,13 +3625,19 @@ static void qw_pe_write_u64(uint8_t *p, uint64_t value) {
 
 static uint32_t qw_pe_crc32_update(uint32_t crc, const uint8_t *data,
                                    size_t size) {
+    /* Reflected IEEE CRC-32, two nibbles per byte. This keeps the full
+     * byte-wise validation and the same polynomial while avoiding eight
+     * branches/shifts per input byte on project open and save. */
+    static const uint32_t nibble[16] = {
+        0x00000000u, 0x1db71064u, 0x3b6e20c8u, 0x26d930acu,
+        0x76dc4190u, 0x6b6b51f4u, 0x4db26158u, 0x5005713cu,
+        0xedb88320u, 0xf00f9344u, 0xd6d6a3e8u, 0xcb61b38cu,
+        0x9b64c2b0u, 0x86d3d2d4u, 0xa00ae278u, 0xbdbdf21cu
+    };
     size_t index;
     for (index = 0u; index < size; index++) {
-        unsigned bit;
-        crc ^= data[index];
-        for (bit = 0u; bit < 8u; bit++) {
-            crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
-        }
+        crc = (crc >> 4) ^ nibble[(crc ^ data[index]) & 0x0fu];
+        crc = (crc >> 4) ^ nibble[(crc ^ (data[index] >> 4)) & 0x0fu];
     }
     return crc;
 }

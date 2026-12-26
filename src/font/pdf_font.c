@@ -1,5 +1,8 @@
 #include "pdf_cff.h"
 #include "pdf_font.h"
+#ifdef QUIREWISE_PDF_USE_FONT
+#include "quirewise/font/font.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -291,8 +294,8 @@ QwPdfFont *qw_pdf_font_load_ex(const char *path, const char **reason)
         size_t os2_size;
         if (find_table(font->data, font->size, "OS/2", &os2, &os2_size) &&
             os2_size >= 90u) {
-            uint16_t version = read_u16(font->data, font->size, os2);
-            if (version >= 2u) {
+            uint16_t os2_version = read_u16(font->data, font->size, os2);
+            if (os2_version >= 2u) {
                 font->cap_height = read_s16(font->data, font->size, os2 + 88u);
             }
         }
@@ -765,6 +768,7 @@ static uint32_t pdf_cff_u32(const uint8_t *p)
            ((uint32_t)p[2] << 8) | (uint32_t)p[3];
 }
 
+#ifndef QUIREWISE_PDF_USE_FONT
 static uint32_t pdf_cff_read_offset(const uint8_t *p, unsigned size)
 {
     uint32_t value = 0u;
@@ -870,7 +874,9 @@ static int pdf_cff_dict_operand(const uint8_t *dict, size_t size, unsigned op,
     return 0;
 }
 
-int qw_pdf_cff_blank_unused(uint8_t *font, size_t font_size,
+#endif
+
+static int cff_blank_unused(uint8_t *font, size_t font_size,
                             const uint16_t *gids, size_t count)
 {
     size_t table_count;
@@ -878,6 +884,7 @@ int qw_pdf_cff_blank_unused(uint8_t *font, size_t font_size,
     size_t cff_offset = 0u;
     size_t cff_length = 0u;
     uint8_t *cff;
+#ifndef QUIREWISE_PDF_USE_FONT
     size_t header_size;
     size_t name_count;
     unsigned off_size;
@@ -902,6 +909,7 @@ int qw_pdf_cff_blank_unused(uint8_t *font, size_t font_size,
     size_t gid;
     int ok = 0;
 
+#endif
     if (!font || font_size < 12u) return 0;
     table_count = pdf_cff_u16(font + 4u);
     if (!table_count || 12u + table_count * 16u > font_size) return 0;
@@ -913,8 +921,12 @@ int qw_pdf_cff_blank_unused(uint8_t *font, size_t font_size,
             break;
         }
     }
-    if (!cff_length || cff_offset + cff_length > font_size) return 0;
+    if (!cff_length || cff_offset > font_size ||
+        cff_length > font_size - cff_offset) return 0;
     cff = font + cff_offset;
+#ifdef QUIREWISE_PDF_USE_FONT
+    return qwf_cff_subset_keep_gids(cff, cff_length, gids, count);
+#else
     if (cff_length < 4u) return 0;
     header_size = cff[2];
     if (header_size < 4u || header_size >= cff_length) return 0;
@@ -994,6 +1006,7 @@ done:
     free(new_offsets);
     free(new_data);
     return ok;
+#endif
 }
 
 int qw_pdf_font_subset(const QwPdfFont *font, const uint16_t *gids,
@@ -1011,7 +1024,7 @@ int qw_pdf_font_subset(const QwPdfFont *font, const uint16_t *gids,
         uint8_t *copy = NULL;
         size_t copy_size = 0u;
         unsigned glyph_count = 0u;
-        unsigned index;
+        unsigned cff_index;
         map = (uint16_t *)malloc((size_t)font->num_glyphs * sizeof(uint16_t));
         if (!map) return 0;
         if (qw_pdf_cff_subset(font->data, font->size, gids, count, &copy,
@@ -1029,9 +1042,9 @@ int qw_pdf_font_subset(const QwPdfFont *font, const uint16_t *gids,
             return 0;
         }
         memcpy(copy, font->data, font->size);
-        if (count) qw_pdf_cff_blank_unused(copy, font->size, gids, count);
-        for (index = 0u; index < font->num_glyphs; ++index)
-            map[index] = (uint16_t)index;
+        if (count) cff_blank_unused(copy, font->size, gids, count);
+        for (cff_index = 0u; cff_index < font->num_glyphs; ++cff_index)
+            map[cff_index] = (uint16_t)cff_index;
         out->data = copy;
         out->size = font->size;
         out->map = map;

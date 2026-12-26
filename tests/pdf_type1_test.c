@@ -453,7 +453,7 @@ int main(void) {
      * then drops the four garbage bytes they produce.
      */
     {
-        uint8_t assembled[4096];
+        uint8_t assembled[sizeof(header) + sizeof(seed) + sizeof(program)];
         size_t header_size = sizeof(header) - 1u;
         size_t total = header_size;
         memcpy(assembled, header, header_size);
@@ -461,6 +461,10 @@ int main(void) {
         total += sizeof(seed);
         memcpy(assembled + total, program, used);
         total += used;
+        if (total > sizeof(program)) {
+            fprintf(stderr, "type1 test: assembled program exceeds program[]\n");
+            return 1;
+        }
         /* Encrypt the seed together with the private section. */
         encrypt_block(assembled + header_size, total - header_size, 55665u);
         memcpy(program, assembled, total);

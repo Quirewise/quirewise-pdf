@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.21)
-project(QuirewisePdf VERSION 0.18.0 LANGUAGES C)
+project(QuirewisePdf VERSION 0.19.0 LANGUAGES C)
+
+if(MSVC)
+    add_compile_options($<$<COMPILE_LANGUAGE:C>:/experimental:c11atomics> /utf-8)
+endif()
 
 option(QUIREWISE_BUILD_SHARED "Build Quirewise libraries as shared libraries" OFF)
 
@@ -13,6 +17,42 @@ set(QUIREWISE_IR_SOURCE_DIR "" CACHE PATH
 # public headers, exports and ABI stay exactly as before.
 option(QUIREWISE_PDF_BUILD_EDIT
        "Build the optional in-memory PDF editing model (Quirewise::PdfEdit)" OFF)
+# Optional M4 A1 on-demand positioned-text page project (Quirewise::PdfPaged).
+# Off by default: the default library, installed headers, exports and ABI stay
+# exactly as before.
+option(QUIREWISE_PDF_BUILD_PAGED
+       "Build the optional QWP-backed on-demand PDF page project (Quirewise::PdfPaged)" OFF)
+# Optional M4 standalone geometry implementation for display mappings.  Off
+# by default: the pre-M4 in-package implementation and ABI remain unchanged.
+option(QUIREWISE_PDF_USE_GEOMETRY
+       "Use the standalone Quirewise::Geometry package for display mappings" OFF)
+set(QUIREWISE_GEOMETRY_SOURCE_DIR "" CACHE PATH
+    "quirewise-geometry source tree used when QUIREWISE_PDF_USE_GEOMETRY is ON")
+option(QUIREWISE_PDF_USE_UNICODE
+       "Use the standalone Quirewise::Unicode package for character properties" OFF)
+set(QUIREWISE_UNICODE_SOURCE_DIR "" CACHE PATH
+    "quirewise-unicode source tree used when QUIREWISE_PDF_USE_UNICODE is ON")
+option(QUIREWISE_PDF_USE_UNICODE_NORMALIZATION
+       "Use Quirewise::Unicode to NFC-normalize generated Flow prose and metadata" OFF)
+option(QUIREWISE_PDF_USE_SHAPING
+       "Use the standalone Quirewise::Shaping package for cluster logical ordering" OFF)
+set(QUIREWISE_SHAPING_SOURCE_DIR "" CACHE PATH
+    "quirewise-shaping source tree used when QUIREWISE_PDF_USE_SHAPING is ON")
+option(QUIREWISE_PDF_USE_FONT
+       "Use the standalone Quirewise::Font package for TrueType glyph data" OFF)
+set(QUIREWISE_FONT_SOURCE_DIR "" CACHE PATH
+    "quirewise-font source tree used when QUIREWISE_PDF_USE_FONT is ON")
+option(QUIREWISE_PDF_USE_LAYOUT
+       "Use standalone Quirewise::Layout for vertical glyph metrics" OFF)
+set(QUIREWISE_LAYOUT_SOURCE_DIR "" CACHE PATH
+    "quirewise-layout source tree used when QUIREWISE_PDF_USE_LAYOUT is ON")
+option(QUIREWISE_PDF_USE_UAX14_LINE_BREAK
+       "Split Flow prose runs at default UAX #14 line break opportunities (requires Layout and Unicode)" OFF)
+if(QUIREWISE_PDF_USE_UAX14_LINE_BREAK AND
+   (NOT QUIREWISE_PDF_USE_LAYOUT OR NOT QUIREWISE_PDF_USE_UNICODE))
+    message(FATAL_ERROR
+        "QUIREWISE_PDF_USE_UAX14_LINE_BREAK requires QUIREWISE_PDF_USE_LAYOUT=ON and QUIREWISE_PDF_USE_UNICODE=ON")
+endif()
 
 if(QUIREWISE_BUILD_SHARED)
     set(QW_LIBRARY_TYPE SHARED)
@@ -94,14 +134,86 @@ if(NOT TARGET Quirewise::Jp2)
     endif()
 endif()
 
-if(QUIREWISE_PDF_BUILD_IR)
+if(QUIREWISE_PDF_BUILD_IR OR QUIREWISE_PDF_BUILD_PAGED)
     if(NOT TARGET Quirewise::Ir)
         if(QUIREWISE_IR_SOURCE_DIR)
+            # IR's install rules and (when BUILD_TESTING is ON) its registered
+            # tests must be reachable by the parent's default build/install.
             add_subdirectory("${QUIREWISE_IR_SOURCE_DIR}"
-                             "${CMAKE_CURRENT_BINARY_DIR}/quirewise-ir"
-                             EXCLUDE_FROM_ALL)
+                             "${CMAKE_CURRENT_BINARY_DIR}/quirewise-ir")
         else()
             find_package(QuirewiseIr CONFIG REQUIRED)
+        endif()
+    endif()
+endif()
+
+if(QUIREWISE_PDF_USE_GEOMETRY)
+    if(NOT TARGET Quirewise::Geometry)
+        if(QUIREWISE_GEOMETRY_SOURCE_DIR)
+            # Geometry is an embedded implementation dependency here; its
+            # standalone tests/install-consumer are not part of the PDF suite.
+            set(BUILD_TESTING OFF)
+            add_subdirectory("${QUIREWISE_GEOMETRY_SOURCE_DIR}"
+                             "${CMAKE_CURRENT_BINARY_DIR}/quirewise-geometry"
+                             )
+            unset(BUILD_TESTING)
+        else()
+            find_package(QuirewiseGeometry CONFIG REQUIRED)
+        endif()
+    endif()
+endif()
+
+if(QUIREWISE_PDF_USE_UNICODE OR QUIREWISE_PDF_USE_UNICODE_NORMALIZATION OR QUIREWISE_PDF_USE_UAX14_LINE_BREAK)
+    if(NOT TARGET Quirewise::Unicode)
+        if(QUIREWISE_UNICODE_SOURCE_DIR)
+            set(BUILD_TESTING OFF)
+            add_subdirectory("${QUIREWISE_UNICODE_SOURCE_DIR}"
+                             "${CMAKE_CURRENT_BINARY_DIR}/quirewise-unicode"
+                             )
+            unset(BUILD_TESTING)
+        else()
+            find_package(QuirewiseUnicode CONFIG REQUIRED)
+        endif()
+    endif()
+endif()
+
+if(QUIREWISE_PDF_USE_SHAPING)
+    if(NOT TARGET Quirewise::Shaping)
+        if(QUIREWISE_SHAPING_SOURCE_DIR)
+            set(BUILD_TESTING OFF)
+            add_subdirectory("${QUIREWISE_SHAPING_SOURCE_DIR}"
+                             "${CMAKE_CURRENT_BINARY_DIR}/quirewise-shaping"
+                             )
+            unset(BUILD_TESTING)
+        else()
+            find_package(QuirewiseShaping CONFIG REQUIRED)
+        endif()
+    endif()
+endif()
+
+if(QUIREWISE_PDF_USE_FONT)
+    if(NOT TARGET Quirewise::Font)
+        if(QUIREWISE_FONT_SOURCE_DIR)
+            set(BUILD_TESTING OFF)
+            add_subdirectory("${QUIREWISE_FONT_SOURCE_DIR}"
+                             "${CMAKE_CURRENT_BINARY_DIR}/quirewise-font"
+                             )
+            unset(BUILD_TESTING)
+        else()
+            find_package(QuirewiseFont CONFIG REQUIRED)
+        endif()
+    endif()
+endif()
+if(QUIREWISE_PDF_USE_LAYOUT)
+    if(NOT TARGET Quirewise::Layout)
+        if(QUIREWISE_LAYOUT_SOURCE_DIR)
+            set(BUILD_TESTING OFF)
+            add_subdirectory("${QUIREWISE_LAYOUT_SOURCE_DIR}"
+                             "${CMAKE_CURRENT_BINARY_DIR}/quirewise-layout"
+                             )
+            unset(BUILD_TESTING)
+        else()
+            find_package(QuirewiseLayout CONFIG REQUIRED)
         endif()
     endif()
 endif()
@@ -135,6 +247,22 @@ add_custom_command(
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_font.py"
     VERBATIM)
 
+set(QW_PDF_COMPLEX_ORDER_SOURCE src/pdf_complex_order.c)
+if(QUIREWISE_PDF_USE_SHAPING)
+    set(QW_PDF_COMPLEX_ORDER_SOURCE src/pdf_complex_order_shaping.c)
+endif()
+set(QW_PDF_GLYPH_SOURCE src/pdf_glyph.c)
+set(QW_PDF_CFF_GLYPH_SOURCE src/pdf_cff_glyph.c)
+set(QW_PDF_TYPE1_GLYPH_SOURCE src/font/pdf_type1_glyph.c)
+set(QW_PDF_STANDARD14_SOURCE src/font/pdf_font_standard14.c)
+set(QW_PDF_FONT_WIDTHS_SOURCE src/font/pdf_font_widths.c)
+if(QUIREWISE_PDF_USE_FONT)
+    set(QW_PDF_GLYPH_SOURCE src/pdf_glyph_fontlib.c)
+    set(QW_PDF_CFF_GLYPH_SOURCE src/pdf_cff_glyph_fontlib.c)
+    set(QW_PDF_TYPE1_GLYPH_SOURCE src/font/pdf_type1_glyph_fontlib.c)
+    set(QW_PDF_STANDARD14_SOURCE src/font/pdf_font_standard14_fontlib.c)
+    set(QW_PDF_FONT_WIDTHS_SOURCE src/font/pdf_font_widths_fontlib.c)
+endif()
 add_library(quirewise_pdf ${QW_LIBRARY_TYPE}
     "${_qw_font_data}"
     "${_qw_cjk_data}"
@@ -162,7 +290,7 @@ add_library(quirewise_pdf ${QW_LIBRARY_TYPE}
     src/pdf_horizontal_ink.c
     src/pdf_complex_unicode.c
     src/pdf_complex_marked.c
-    src/pdf_complex_order.c
+    ${QW_PDF_COMPLEX_ORDER_SOURCE}
     src/pdf_complex_layout.c
     src/pdf_semantic.c
     src/pdf_semantic_images.c
@@ -206,21 +334,21 @@ add_library(quirewise_pdf ${QW_LIBRARY_TYPE}
     src/font/pdf_font.c
     src/font/pdf_cff.c
     src/font/pdf_cff2.c
-    src/font/pdf_type1_glyph.c
+    ${QW_PDF_TYPE1_GLYPH_SOURCE}
     src/font/pdf_font_source.c
     src/font/pdf_font_source_fs.c
     src/font/pdf_font_source_index.c
     src/font/pdf_font_source_parse.c
     src/font/pdf_font_source_resolve.c
-    src/font/pdf_font_standard14.c
+    ${QW_PDF_STANDARD14_SOURCE}
     src/font/pdf_font_selftype.c
-    src/font/pdf_font_widths.c
+    ${QW_PDF_FONT_WIDTHS_SOURCE}
     src/font/pdf_font_facebuf.c
     src/font/pdf_font_select.c
     src/pdf_layout_extract.c
     src/pdf_font_render.c
-    src/pdf_glyph.c
-    src/pdf_cff_glyph.c)
+    ${QW_PDF_GLYPH_SOURCE}
+    ${QW_PDF_CFF_GLYPH_SOURCE})
 add_library(Quirewise::Pdf ALIAS quirewise_pdf)
 set_target_properties(quirewise_pdf PROPERTIES
     EXPORT_NAME Pdf
@@ -241,6 +369,36 @@ target_link_libraries(quirewise_pdf
     PUBLIC Quirewise::Core Quirewise::Types Quirewise::Deflate Quirewise::Crypto
            Quirewise::Jbig2 Quirewise::Ccitt Quirewise::Jpeg Quirewise::Png
            Quirewise::Jp2)
+if(QUIREWISE_PDF_USE_GEOMETRY)
+    target_link_libraries(quirewise_pdf PRIVATE Quirewise::Geometry)
+    target_compile_definitions(quirewise_pdf PRIVATE QUIREWISE_PDF_USE_GEOMETRY=1)
+endif()
+if(QUIREWISE_PDF_USE_UNICODE OR QUIREWISE_PDF_USE_UNICODE_NORMALIZATION OR QUIREWISE_PDF_USE_UAX14_LINE_BREAK)
+    target_link_libraries(quirewise_pdf PRIVATE Quirewise::Unicode)
+endif()
+if(QUIREWISE_PDF_USE_UNICODE)
+    target_compile_definitions(quirewise_pdf PRIVATE QUIREWISE_PDF_USE_UNICODE=1)
+endif()
+if(QUIREWISE_PDF_USE_UNICODE_NORMALIZATION)
+    target_compile_definitions(quirewise_pdf PRIVATE
+        QUIREWISE_PDF_USE_UNICODE_NORMALIZATION=1)
+endif()
+if(QUIREWISE_PDF_USE_SHAPING)
+    target_link_libraries(quirewise_pdf PRIVATE Quirewise::Shaping)
+    target_compile_definitions(quirewise_pdf PRIVATE QUIREWISE_PDF_USE_SHAPING=1)
+endif()
+if(QUIREWISE_PDF_USE_FONT)
+    target_link_libraries(quirewise_pdf PRIVATE Quirewise::Font)
+    target_compile_definitions(quirewise_pdf PRIVATE QUIREWISE_PDF_USE_FONT=1)
+endif()
+if(QUIREWISE_PDF_USE_LAYOUT)
+    target_link_libraries(quirewise_pdf PRIVATE Quirewise::Layout)
+    target_compile_definitions(quirewise_pdf PRIVATE QUIREWISE_PDF_USE_LAYOUT=1)
+endif()
+if(QUIREWISE_PDF_USE_UAX14_LINE_BREAK)
+    target_compile_definitions(quirewise_pdf PRIVATE
+        QUIREWISE_PDF_USE_UAX14_LINE_BREAK=1)
+endif()
 if(QUIREWISE_PDF_BUILD_IR)
     # The writer internals are hidden in a shared PDF build, so the dialect is
     # compiled into the PDF library itself when enabled. Quirewise::PdfIr is
@@ -257,6 +415,11 @@ if(QUIREWISE_PDF_BUILD_IR)
         "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
         "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 endif()
+if(QUIREWISE_PDF_BUILD_PAGED AND NOT QUIREWISE_PDF_BUILD_IR)
+    # PdfPaged is compiled into quirewise_pdf and uses the QWP container from
+    # IR. The static archive does not link, so expose IR transitively.
+    target_link_libraries(quirewise_pdf PUBLIC Quirewise::Ir)
+endif()
 if(QUIREWISE_PDF_BUILD_EDIT)
     # Like PdfIr, the editing model uses package-private parser/serializer
     # internals, so it is compiled into the PDF library when enabled. The
@@ -268,6 +431,20 @@ if(QUIREWISE_PDF_BUILD_EDIT)
     set_target_properties(quirewise_pdf_edit PROPERTIES EXPORT_NAME PdfEdit)
     target_link_libraries(quirewise_pdf_edit INTERFACE Quirewise::Pdf)
     target_include_directories(quirewise_pdf_edit INTERFACE
+        "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+        "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+endif()
+if(QUIREWISE_PDF_BUILD_PAGED)
+    # Like PdfIr, the paged adapter uses package-private extraction/geometry
+    # internals and the public QWP API. Quirewise::PdfPaged is the opt-in
+    # interface target linking PDF plus IR and exposing pdf_paged.h.
+    target_sources(quirewise_pdf PRIVATE src/pdf_paged.c)
+    add_library(quirewise_pdf_paged INTERFACE)
+    add_library(Quirewise::PdfPaged ALIAS quirewise_pdf_paged)
+    set_target_properties(quirewise_pdf_paged PROPERTIES EXPORT_NAME PdfPaged)
+    target_link_libraries(quirewise_pdf_paged INTERFACE
+        Quirewise::Pdf Quirewise::Ir)
+    target_include_directories(quirewise_pdf_paged INTERFACE
         "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
         "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 endif()
@@ -297,14 +474,25 @@ if(QUIREWISE_PDF_BUILD_EDIT)
     install(FILES include/quirewise/pdf/pdf_edit.h
         DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/quirewise/pdf")
 endif()
+if(QUIREWISE_PDF_BUILD_PAGED)
+    install(TARGETS quirewise_pdf_paged EXPORT QuirewisePdfTargets)
+    install(FILES include/quirewise/pdf/pdf_paged.h
+        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/quirewise/pdf")
+endif()
 # Package-private headers (include/quirewise/pdf/internal/) are compiled from
 # the source tree only and are not part of the installed public surface.
 install(DIRECTORY include/ DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
     PATTERN "internal" EXCLUDE
-    PATTERN "pdf_edit.h" EXCLUDE)
+    PATTERN "pdf_edit.h" EXCLUDE
+    PATTERN "pdf_paged.h" EXCLUDE)
 # T05: bundled font programs are OFL-1.1; any distributed package must carry
 # the license and the copyright notices of both assets.
 install(FILES
+    "${CMAKE_CURRENT_SOURCE_DIR}/README.md"
+    "${CMAKE_CURRENT_SOURCE_DIR}/CHANGELOG.md"
+    "${CMAKE_CURRENT_SOURCE_DIR}/VERSION"
+    "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
+    "${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md"
     "${CMAKE_CURRENT_SOURCE_DIR}/assets/OFL.txt"
     "${CMAKE_CURRENT_SOURCE_DIR}/assets/NOTICE-fonts.txt"
     DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/QuirewisePdf")
@@ -313,10 +501,35 @@ install(EXPORT QuirewisePdfTargets
     NAMESPACE Quirewise::
     DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/QuirewisePdf")
 
-if(QUIREWISE_PDF_BUILD_IR)
+if(QUIREWISE_PDF_BUILD_IR OR QUIREWISE_PDF_BUILD_PAGED)
     set(QW_PDF_IR_FIND_DEPENDENCY "find_dependency(QuirewiseIr CONFIG)")
 else()
     set(QW_PDF_IR_FIND_DEPENDENCY "")
+endif()
+if(QUIREWISE_PDF_USE_GEOMETRY)
+    set(QW_PDF_GEOMETRY_FIND_DEPENDENCY "find_dependency(QuirewiseGeometry CONFIG)")
+else()
+    set(QW_PDF_GEOMETRY_FIND_DEPENDENCY "")
+endif()
+if(QUIREWISE_PDF_USE_UNICODE OR QUIREWISE_PDF_USE_UNICODE_NORMALIZATION OR QUIREWISE_PDF_USE_UAX14_LINE_BREAK)
+    set(QW_PDF_UNICODE_FIND_DEPENDENCY "find_dependency(QuirewiseUnicode CONFIG)")
+else()
+    set(QW_PDF_UNICODE_FIND_DEPENDENCY "")
+endif()
+if(QUIREWISE_PDF_USE_SHAPING)
+    set(QW_PDF_SHAPING_FIND_DEPENDENCY "find_dependency(QuirewiseShaping CONFIG)")
+else()
+    set(QW_PDF_SHAPING_FIND_DEPENDENCY "")
+endif()
+if(QUIREWISE_PDF_USE_FONT)
+    set(QW_PDF_FONT_FIND_DEPENDENCY "find_dependency(QuirewiseFont CONFIG)")
+else()
+    set(QW_PDF_FONT_FIND_DEPENDENCY "")
+endif()
+if(QUIREWISE_PDF_USE_LAYOUT)
+    set(QW_PDF_LAYOUT_FIND_DEPENDENCY "find_dependency(QuirewiseLayout CONFIG)")
+else()
+    set(QW_PDF_LAYOUT_FIND_DEPENDENCY "")
 endif()
 configure_package_config_file(
     cmake/QuirewisePdfConfig.cmake.in
@@ -337,13 +550,53 @@ if(BUILD_TESTING)
     target_link_libraries(quirewise_pdf_write_test PRIVATE Quirewise::Pdf)
     target_compile_definitions(quirewise_pdf_write_test PRIVATE
         QW_PDF_PASSTHROUGH_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/minimal.pdf")
+    if(QUIREWISE_PDF_USE_UNICODE_NORMALIZATION)
+        target_compile_definitions(quirewise_pdf_write_test PRIVATE
+            QUIREWISE_PDF_USE_UNICODE_NORMALIZATION=1)
+    endif()
+    if(QUIREWISE_PDF_USE_UAX14_LINE_BREAK)
+        target_compile_definitions(quirewise_pdf_write_test PRIVATE
+            QUIREWISE_PDF_USE_UAX14_LINE_BREAK=1)
+    endif()
     add_test(NAME quirewise_pdf_write COMMAND quirewise_pdf_write_test)
+
+    add_executable(quirewise_pdf_flow_columns_test tests/pdf_flow_columns_test.c)
+    target_compile_features(quirewise_pdf_flow_columns_test PRIVATE c_std_11)
+    target_link_libraries(quirewise_pdf_flow_columns_test PRIVATE Quirewise::Pdf)
+    if(QUIREWISE_PDF_USE_LAYOUT)
+        target_compile_definitions(quirewise_pdf_flow_columns_test PRIVATE
+            QUIREWISE_PDF_USE_LAYOUT=1)
+    endif()
+    add_test(NAME quirewise_pdf_flow_columns COMMAND quirewise_pdf_flow_columns_test)
+
+    if(QUIREWISE_PDF_USE_LAYOUT AND QUIREWISE_PDF_USE_FONT AND QUIREWISE_PDF_USE_SHAPING)
+        add_executable(quirewise_pdf_forward_shape_test tests/pdf_forward_shape_test.c)
+        target_compile_features(quirewise_pdf_forward_shape_test PRIVATE c_std_11)
+        target_link_libraries(quirewise_pdf_forward_shape_test PRIVATE Quirewise::Pdf)
+        if(QUIREWISE_PDF_USE_UAX14_LINE_BREAK)
+            target_compile_definitions(quirewise_pdf_forward_shape_test PRIVATE
+                QUIREWISE_PDF_USE_UAX14_LINE_BREAK=1)
+        endif()
+        add_test(NAME quirewise_pdf_forward_shape COMMAND quirewise_pdf_forward_shape_test)
+    endif()
 
     if(QUIREWISE_PDF_BUILD_IR)
         add_executable(quirewise_pdf_ir_test tests/pdf_ir_test.c)
         target_compile_features(quirewise_pdf_ir_test PRIVATE c_std_11)
         target_link_libraries(quirewise_pdf_ir_test PRIVATE Quirewise::PdfIr)
         add_test(NAME quirewise_pdf_ir COMMAND quirewise_pdf_ir_test)
+    endif()
+    if(QUIREWISE_PDF_BUILD_PAGED)
+        add_executable(quirewise_pdf_paged_test tests/pdf_paged_test.c)
+        target_compile_features(quirewise_pdf_paged_test PRIVATE c_std_11)
+        target_link_libraries(quirewise_pdf_paged_test PRIVATE Quirewise::PdfPaged)
+        target_compile_definitions(quirewise_pdf_paged_test PRIVATE
+            QW_PDF_PAGED_MULTIPAGE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/reading/t14_multipage.pdf"
+            QW_PDF_PAGED_IMAGE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/image-page-multi.pdf"
+            QW_PDF_PAGED_SHARED_TWO="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit/two-pages-shared.pdf"
+            QW_PDF_PAGED_RFC="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/real/pdf/rfc2616.pdf"
+            QW_PDF_PAGED_FALLBACK="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/paged/fallback-bad-bits.pdf")
+        add_test(NAME quirewise_pdf_paged COMMAND quirewise_pdf_paged_test)
     endif()
 
     if(QUIREWISE_PDF_BUILD_EDIT)
@@ -436,20 +689,39 @@ if(BUILD_TESTING)
     target_link_libraries(quirewise_pdf_glyph_test PRIVATE Quirewise::Pdf)
     add_test(NAME quirewise_pdf_glyph_test COMMAND quirewise_pdf_glyph_test)
 
-    add_executable(quirewise_pdf_type1_test tests/pdf_type1_test.c)
-    target_compile_features(quirewise_pdf_type1_test PRIVATE c_std_11)
-    target_include_directories(quirewise_pdf_type1_test PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_link_libraries(quirewise_pdf_type1_test PRIVATE Quirewise::Pdf)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
-        # GNU ld wraps malloc/realloc inside the static library so the test can
-        # inject allocation failures without a test hook in the library.
-        target_link_options(quirewise_pdf_type1_test PRIVATE
-            "-Wl,--wrap=malloc" "-Wl,--wrap=realloc")
-        target_compile_definitions(quirewise_pdf_type1_test PRIVATE
-            QW_PDF_TYPE1_TEST_WRAP_ALLOC=1)
+    # The allocation-failure sweep relies on link-time malloc wrapping of the
+    # in-process Type1 implementation. With the optional Font library shared,
+    # outline allocations occur inside that DSO where --wrap cannot observe
+    # them. Keep the wrapper proof with static Font; shared Font is exercised
+    # by the functional glyph/raster suites.
+    set(_qw_font_is_shared FALSE)
+    if(QUIREWISE_PDF_USE_FONT)
+        if(QUIREWISE_FONT_BUILD_SHARED)
+            set(_qw_font_is_shared TRUE)
+        elseif(TARGET Quirewise::Font)
+            get_target_property(_qw_font_target_type Quirewise::Font TYPE)
+            if(_qw_font_target_type STREQUAL "SHARED_LIBRARY")
+                set(_qw_font_is_shared TRUE)
+            endif()
+        endif()
     endif()
-    add_test(NAME quirewise_pdf_type1_test COMMAND quirewise_pdf_type1_test)
+    if(NOT (QUIREWISE_PDF_USE_FONT AND _qw_font_is_shared))
+        add_executable(quirewise_pdf_type1_test tests/pdf_type1_test.c)
+        target_compile_features(quirewise_pdf_type1_test PRIVATE c_std_11)
+        target_include_directories(quirewise_pdf_type1_test PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_link_libraries(quirewise_pdf_type1_test PRIVATE Quirewise::Pdf)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC AND
+           NOT QUIREWISE_BUILD_SHARED)
+            # GNU ld wraps malloc/realloc inside the static library so the test can
+            # inject allocation failures without a test hook in the library.
+            target_link_options(quirewise_pdf_type1_test PRIVATE
+                "-Wl,--wrap=malloc" "-Wl,--wrap=realloc")
+            target_compile_definitions(quirewise_pdf_type1_test PRIVATE
+                QW_PDF_TYPE1_TEST_WRAP_ALLOC=1)
+        endif()
+        add_test(NAME quirewise_pdf_type1_test COMMAND quirewise_pdf_type1_test)
+    endif()
 
     add_executable(quirewise_pdf_layout_test tests/pdf_layout_test.c)
     target_compile_features(quirewise_pdf_layout_test PRIVATE c_std_11)
@@ -463,14 +735,21 @@ if(BUILD_TESTING)
     add_test(NAME quirewise_pdf_layout_negative
              COMMAND quirewise_pdf_layout_negative_test)
 
-    add_executable(quirewise_pdf_font_test tests/pdf_font_test.c)
-    target_compile_features(quirewise_pdf_font_test PRIVATE c_std_11)
-    target_include_directories(quirewise_pdf_font_test PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_link_libraries(quirewise_pdf_font_test PRIVATE Quirewise::Pdf)
-    target_compile_definitions(quirewise_pdf_font_test PRIVATE
-        QW_PDF_FONT_ASSET="${CMAKE_CURRENT_SOURCE_DIR}/assets/font.ttf")
-    add_test(NAME quirewise_pdf_font COMMAND quirewise_pdf_font_test)
+    # These five font suites exercise component-private parser/source/
+    # selection entry points, not the public shared-library ABI. A shared
+    # libquirewise_pdf intentionally exports only its public surface; keep
+    # the white-box suites on static builds and exercise shared builds via
+    # the public semantic/text/raster suites below.
+    if(NOT QUIREWISE_BUILD_SHARED)
+        add_executable(quirewise_pdf_font_test tests/pdf_font_test.c)
+        target_compile_features(quirewise_pdf_font_test PRIVATE c_std_11)
+        target_include_directories(quirewise_pdf_font_test PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_link_libraries(quirewise_pdf_font_test PRIVATE Quirewise::Pdf)
+        target_compile_definitions(quirewise_pdf_font_test PRIVATE
+            QW_PDF_FONT_ASSET="${CMAKE_CURRENT_SOURCE_DIR}/assets/font.ttf")
+        add_test(NAME quirewise_pdf_font COMMAND quirewise_pdf_font_test)
+    endif()
 
     # T05 font source provider: synthetic fixtures are generated at build time
     # (no third-party font data; see tests/tools/make_t05_fixtures.py).
@@ -487,33 +766,37 @@ if(BUILD_TESTING)
     add_custom_target(qw_pdf_t05_fixtures ALL
         DEPENDS "${QW_PDF_T05_FIXTURE_DIR}/fixtures-manifest.json")
 
-    add_executable(quirewise_pdf_font_source_test
-        tests/pdf_font_source_test.c)
-    target_compile_features(quirewise_pdf_font_source_test PRIVATE c_std_11)
-    target_include_directories(quirewise_pdf_font_source_test PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_link_libraries(quirewise_pdf_font_source_test PRIVATE Quirewise::Pdf)
-    target_compile_definitions(quirewise_pdf_font_source_test PRIVATE
-        QW_PDF_T05_FIXTURE_DIR="${_qw_t05_fixture_dir}"
-        QW_PDF_T05_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
-    add_dependencies(quirewise_pdf_font_source_test qw_pdf_t05_fixtures)
-    add_test(NAME quirewise_pdf_font_source
-             COMMAND quirewise_pdf_font_source_test)
+    if(NOT QUIREWISE_BUILD_SHARED)
+        add_executable(quirewise_pdf_font_source_test
+            tests/pdf_font_source_test.c)
+        target_compile_features(quirewise_pdf_font_source_test PRIVATE c_std_11)
+        target_include_directories(quirewise_pdf_font_source_test PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_link_libraries(quirewise_pdf_font_source_test PRIVATE Quirewise::Pdf)
+        target_compile_definitions(quirewise_pdf_font_source_test PRIVATE
+            QW_PDF_T05_FIXTURE_DIR="${_qw_t05_fixture_dir}"
+            QW_PDF_T05_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
+        add_dependencies(quirewise_pdf_font_source_test qw_pdf_t05_fixtures)
+        add_test(NAME quirewise_pdf_font_source
+                 COMMAND quirewise_pdf_font_source_test)
+    endif()
 
-    add_executable(quirewise_pdf_font_source_negative_test
-        tests/pdf_font_source_negative_test.c)
-    target_compile_features(quirewise_pdf_font_source_negative_test
-        PRIVATE c_std_11)
-    target_include_directories(quirewise_pdf_font_source_negative_test PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_link_libraries(quirewise_pdf_font_source_negative_test
-        PRIVATE Quirewise::Pdf)
-    target_compile_definitions(quirewise_pdf_font_source_negative_test PRIVATE
-        QW_PDF_T05_FIXTURE_DIR="${_qw_t05_fixture_dir}")
-    add_dependencies(quirewise_pdf_font_source_negative_test
-        qw_pdf_t05_fixtures)
-    add_test(NAME quirewise_pdf_font_source_negative
-             COMMAND quirewise_pdf_font_source_negative_test)
+    if(NOT QUIREWISE_BUILD_SHARED)
+        add_executable(quirewise_pdf_font_source_negative_test
+            tests/pdf_font_source_negative_test.c)
+        target_compile_features(quirewise_pdf_font_source_negative_test
+            PRIVATE c_std_11)
+        target_include_directories(quirewise_pdf_font_source_negative_test PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_link_libraries(quirewise_pdf_font_source_negative_test
+            PRIVATE Quirewise::Pdf)
+        target_compile_definitions(quirewise_pdf_font_source_negative_test PRIVATE
+            QW_PDF_T05_FIXTURE_DIR="${_qw_t05_fixture_dir}")
+        add_dependencies(quirewise_pdf_font_source_negative_test
+            qw_pdf_t05_fixtures)
+        add_test(NAME quirewise_pdf_font_source_negative
+                 COMMAND quirewise_pdf_font_source_negative_test)
+    endif()
 
     # T06 standard-14/CJK selection: synthetic fonts and PDFs are generated at
     # build time (self-authored fixtures; see tests/tools/make_t06_fixtures.py).
@@ -530,32 +813,36 @@ if(BUILD_TESTING)
     add_custom_target(qw_pdf_t06_fixtures ALL
         DEPENDS "${QW_PDF_T06_FIXTURE_DIR}/fixtures-manifest.json")
 
-    add_executable(quirewise_pdf_font_select_test
-        tests/pdf_font_select_test.c)
-    target_compile_features(quirewise_pdf_font_select_test PRIVATE c_std_11)
-    target_include_directories(quirewise_pdf_font_select_test PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/src"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/font")
-    target_link_libraries(quirewise_pdf_font_select_test PRIVATE Quirewise::Pdf)
-    add_test(NAME quirewise_pdf_font_select
-             COMMAND quirewise_pdf_font_select_test)
+    if(NOT QUIREWISE_BUILD_SHARED)
+        add_executable(quirewise_pdf_font_select_test
+            tests/pdf_font_select_test.c)
+        target_compile_features(quirewise_pdf_font_select_test PRIVATE c_std_11)
+        target_include_directories(quirewise_pdf_font_select_test PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/font")
+        target_link_libraries(quirewise_pdf_font_select_test PRIVATE Quirewise::Pdf)
+        add_test(NAME quirewise_pdf_font_select
+                 COMMAND quirewise_pdf_font_select_test)
+    endif()
 
-    add_executable(quirewise_pdf_font_select_fixture_test
-        tests/pdf_font_select_fixture_test.c)
-    target_compile_features(quirewise_pdf_font_select_fixture_test
-        PRIVATE c_std_11)
-    target_include_directories(quirewise_pdf_font_select_fixture_test PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/src"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/font")
-    target_link_libraries(quirewise_pdf_font_select_fixture_test
-        PRIVATE Quirewise::Pdf)
-    target_compile_definitions(quirewise_pdf_font_select_fixture_test PRIVATE
-        QW_PDF_T06_FIXTURE_DIR="${_qw_t06_fixture_dir}"
-        QW_PDF_T06_REPO_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
-    add_dependencies(quirewise_pdf_font_select_fixture_test
-        qw_pdf_t06_fixtures)
-    add_test(NAME quirewise_pdf_font_select_fixture
-             COMMAND quirewise_pdf_font_select_fixture_test)
+    if(NOT QUIREWISE_BUILD_SHARED)
+        add_executable(quirewise_pdf_font_select_fixture_test
+            tests/pdf_font_select_fixture_test.c)
+        target_compile_features(quirewise_pdf_font_select_fixture_test
+            PRIVATE c_std_11)
+        target_include_directories(quirewise_pdf_font_select_fixture_test PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/font")
+        target_link_libraries(quirewise_pdf_font_select_fixture_test
+            PRIVATE Quirewise::Pdf)
+        target_compile_definitions(quirewise_pdf_font_select_fixture_test PRIVATE
+            QW_PDF_T06_FIXTURE_DIR="${_qw_t06_fixture_dir}"
+            QW_PDF_T06_REPO_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+        add_dependencies(quirewise_pdf_font_select_fixture_test
+            qw_pdf_t06_fixtures)
+        add_test(NAME quirewise_pdf_font_select_fixture
+                 COMMAND quirewise_pdf_font_select_fixture_test)
+    endif()
 
     add_executable(quirewise_pdf_real_test tests/pdf_real_test.c)
     target_compile_features(quirewise_pdf_real_test PRIVATE c_std_11)
@@ -574,12 +861,14 @@ if(BUILD_TESTING)
         QW_PDF_FILTER_CHAIN="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/filter_chain.pdf")
     add_test(NAME quirewise_pdf_filter COMMAND quirewise_pdf_filter_test)
 
-    add_executable(quirewise_pdf_raw_stream_test tests/pdf_raw_stream_test.c)
-    target_compile_features(quirewise_pdf_raw_stream_test PRIVATE c_std_11)
-    target_link_libraries(quirewise_pdf_raw_stream_test PRIVATE Quirewise::Pdf)
-    target_compile_definitions(quirewise_pdf_raw_stream_test PRIVATE
-        QW_PDF_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
-    add_test(NAME quirewise_pdf_raw_stream COMMAND quirewise_pdf_raw_stream_test)
+    if(NOT QUIREWISE_BUILD_SHARED)
+        add_executable(quirewise_pdf_raw_stream_test tests/pdf_raw_stream_test.c)
+        target_compile_features(quirewise_pdf_raw_stream_test PRIVATE c_std_11)
+        target_link_libraries(quirewise_pdf_raw_stream_test PRIVATE Quirewise::Pdf)
+        target_compile_definitions(quirewise_pdf_raw_stream_test PRIVATE
+            QW_PDF_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+        add_test(NAME quirewise_pdf_raw_stream COMMAND quirewise_pdf_raw_stream_test)
+    endif()
 
     add_executable(quirewise_pdf_text_test tests/pdf_text_test.c)
     target_compile_features(quirewise_pdf_text_test PRIVATE c_std_11)
@@ -599,96 +888,105 @@ if(BUILD_TESTING)
 
     add_executable(quirewise_pdf_image_test tests/pdf_image_test.c)
     target_compile_features(quirewise_pdf_image_test PRIVATE c_std_11)
-    target_link_libraries(quirewise_pdf_image_test PRIVATE Quirewise::Pdf)
+    target_link_libraries(quirewise_pdf_image_test PRIVATE
+        Quirewise::Pdf Quirewise::Png)
     target_compile_definitions(quirewise_pdf_image_test PRIVATE
         QW_PDF_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     add_test(NAME quirewise_pdf_image COMMAND quirewise_pdf_image_test)
 
-    add_executable(quirewise_pdf_encoding_test tests/pdf_encoding_test.c)
-    target_compile_features(quirewise_pdf_encoding_test PRIVATE c_std_11)
-    target_link_libraries(quirewise_pdf_encoding_test PRIVATE Quirewise::Pdf)
-    add_test(NAME quirewise_pdf_encoding COMMAND quirewise_pdf_encoding_test)
+    # Raw stream/encoding/mapping white-box suites call component-private
+    # qw_pdf_* helpers; like the font suites above they remain static tests.
+    if(NOT QUIREWISE_BUILD_SHARED)
+        add_executable(quirewise_pdf_encoding_test tests/pdf_encoding_test.c)
+        target_compile_features(quirewise_pdf_encoding_test PRIVATE c_std_11)
+        target_link_libraries(quirewise_pdf_encoding_test PRIVATE Quirewise::Pdf)
+        add_test(NAME quirewise_pdf_encoding COMMAND quirewise_pdf_encoding_test)
 
-    add_executable(quirewise_pdf_mapping_test tests/pdf_mapping_test.c)
-    target_compile_features(quirewise_pdf_mapping_test PRIVATE c_std_11)
-    target_link_libraries(quirewise_pdf_mapping_test PRIVATE Quirewise::Pdf)
-    add_test(NAME quirewise_pdf_mapping COMMAND quirewise_pdf_mapping_test)
+        add_executable(quirewise_pdf_mapping_test tests/pdf_mapping_test.c)
+        target_compile_features(quirewise_pdf_mapping_test PRIVATE c_std_11)
+        target_link_libraries(quirewise_pdf_mapping_test PRIVATE Quirewise::Pdf)
+        add_test(NAME quirewise_pdf_mapping COMMAND quirewise_pdf_mapping_test)
 
-    add_executable(quirewise_pdf_mapping_fixture_test
-        tests/pdf_mapping_fixture_test.c)
-    target_compile_features(quirewise_pdf_mapping_fixture_test PRIVATE c_std_11)
-    target_include_directories(quirewise_pdf_mapping_fixture_test PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_link_libraries(quirewise_pdf_mapping_fixture_test PRIVATE
-        Quirewise::Pdf)
-    target_compile_definitions(quirewise_pdf_mapping_fixture_test PRIVATE
-        QW_PDF_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
-        QW_PDF_MAPPING_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mapping")
-    add_test(NAME quirewise_pdf_mapping_fixture
-             COMMAND quirewise_pdf_mapping_fixture_test)
+        add_executable(quirewise_pdf_mapping_fixture_test
+            tests/pdf_mapping_fixture_test.c)
+        target_compile_features(quirewise_pdf_mapping_fixture_test PRIVATE c_std_11)
+        target_include_directories(quirewise_pdf_mapping_fixture_test PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_link_libraries(quirewise_pdf_mapping_fixture_test PRIVATE
+            Quirewise::Pdf)
+        target_compile_definitions(quirewise_pdf_mapping_fixture_test PRIVATE
+            QW_PDF_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
+            QW_PDF_MAPPING_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/mapping")
+        add_test(NAME quirewise_pdf_mapping_fixture
+                 COMMAND quirewise_pdf_mapping_fixture_test)
+    endif()
 
-    add_executable(quirewise_pdf_horizontal_layout_test
-        tests/pdf_horizontal_layout_test.c)
-    target_compile_features(quirewise_pdf_horizontal_layout_test PRIVATE
-        c_std_11)
-    target_include_directories(quirewise_pdf_horizontal_layout_test PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_link_libraries(quirewise_pdf_horizontal_layout_test PRIVATE
-        Quirewise::Pdf)
-    target_compile_definitions(quirewise_pdf_horizontal_layout_test PRIVATE
-        QW_T07_LAYOUT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/layout"
-        QW_T07_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
-    add_test(NAME quirewise_pdf_horizontal_layout
-             COMMAND quirewise_pdf_horizontal_layout_test)
+    # Layout/text/geometry white-box suites directly call private metric,
+    # advance and layout extraction interfaces. Keep them on static builds.
+    if(NOT QUIREWISE_BUILD_SHARED)
+        add_executable(quirewise_pdf_horizontal_layout_test
+            tests/pdf_horizontal_layout_test.c)
+        target_compile_features(quirewise_pdf_horizontal_layout_test PRIVATE
+            c_std_11)
+        target_include_directories(quirewise_pdf_horizontal_layout_test PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_link_libraries(quirewise_pdf_horizontal_layout_test PRIVATE
+            Quirewise::Pdf)
+        target_compile_definitions(quirewise_pdf_horizontal_layout_test PRIVATE
+            QW_T07_LAYOUT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/layout"
+            QW_T07_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+        add_test(NAME quirewise_pdf_horizontal_layout
+                 COMMAND quirewise_pdf_horizontal_layout_test)
 
-    add_executable(quirewise_pdf_vertical_layout_test
-        tests/pdf_vertical_layout_test.c)
-    target_compile_features(quirewise_pdf_vertical_layout_test PRIVATE
-        c_std_11)
-    target_include_directories(quirewise_pdf_vertical_layout_test PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_link_libraries(quirewise_pdf_vertical_layout_test PRIVATE
-        Quirewise::Pdf)
-    target_compile_definitions(quirewise_pdf_vertical_layout_test PRIVATE
-        QW_T09_VERTICAL_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/vertical")
-    add_test(NAME quirewise_pdf_vertical_layout
-             COMMAND quirewise_pdf_vertical_layout_test)
+        add_executable(quirewise_pdf_vertical_layout_test
+            tests/pdf_vertical_layout_test.c)
+        target_compile_features(quirewise_pdf_vertical_layout_test PRIVATE
+            c_std_11)
+        target_include_directories(quirewise_pdf_vertical_layout_test PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_link_libraries(quirewise_pdf_vertical_layout_test PRIVATE
+            Quirewise::Pdf)
+        target_compile_definitions(quirewise_pdf_vertical_layout_test PRIVATE
+            QW_T09_VERTICAL_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/vertical")
+        add_test(NAME quirewise_pdf_vertical_layout
+                 COMMAND quirewise_pdf_vertical_layout_test)
 
-    add_executable(quirewise_pdf_geometry_test tests/pdf_geometry_test.c)
-    target_compile_features(quirewise_pdf_geometry_test PRIVATE c_std_11)
-    target_include_directories(quirewise_pdf_geometry_test PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_link_libraries(quirewise_pdf_geometry_test PRIVATE Quirewise::Pdf)
-    add_test(NAME quirewise_pdf_geometry
-             COMMAND quirewise_pdf_geometry_test)
+        add_executable(quirewise_pdf_geometry_test tests/pdf_geometry_test.c)
+        target_compile_features(quirewise_pdf_geometry_test PRIVATE c_std_11)
+        target_include_directories(quirewise_pdf_geometry_test PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_link_libraries(quirewise_pdf_geometry_test PRIVATE Quirewise::Pdf)
+        add_test(NAME quirewise_pdf_geometry
+                 COMMAND quirewise_pdf_geometry_test)
 
-    add_executable(quirewise_pdf_complex_text_test
-        tests/pdf_complex_text_test.c)
-    target_compile_features(quirewise_pdf_complex_text_test PRIVATE c_std_11)
-    target_include_directories(quirewise_pdf_complex_text_test PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_link_libraries(quirewise_pdf_complex_text_test PRIVATE
-        Quirewise::Pdf)
-    target_compile_definitions(quirewise_pdf_complex_text_test PRIVATE
-        QW_T10_COMPLEX_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/complex"
-        QW_T10_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
-    add_test(NAME quirewise_pdf_complex_text
-             COMMAND quirewise_pdf_complex_text_test)
-    add_executable(quirewise_pdf_layout_extract_test
-        tests/pdf_layout_extract_test.c)
-    target_compile_features(quirewise_pdf_layout_extract_test PRIVATE
-        c_std_11)
-    target_include_directories(quirewise_pdf_layout_extract_test PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_link_libraries(quirewise_pdf_layout_extract_test PRIVATE
-        Quirewise::Pdf)
-    target_compile_definitions(quirewise_pdf_layout_extract_test PRIVATE
-        QW_T11_EXTRACT_VERTICAL_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/vertical"
-        QW_T11_EXTRACT_COMPLEX_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/complex"
-        QW_T11_EXTRACT_LAYOUT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/layout"
-        QW_T11_EXTRACT_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
-    add_test(NAME quirewise_pdf_layout_extract
-             COMMAND quirewise_pdf_layout_extract_test)
+        add_executable(quirewise_pdf_complex_text_test
+            tests/pdf_complex_text_test.c)
+        target_compile_features(quirewise_pdf_complex_text_test PRIVATE c_std_11)
+        target_include_directories(quirewise_pdf_complex_text_test PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_link_libraries(quirewise_pdf_complex_text_test PRIVATE
+            Quirewise::Pdf)
+        target_compile_definitions(quirewise_pdf_complex_text_test PRIVATE
+            QW_T10_COMPLEX_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/complex"
+            QW_T10_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+        add_test(NAME quirewise_pdf_complex_text
+                 COMMAND quirewise_pdf_complex_text_test)
+        add_executable(quirewise_pdf_layout_extract_test
+            tests/pdf_layout_extract_test.c)
+        target_compile_features(quirewise_pdf_layout_extract_test PRIVATE
+            c_std_11)
+        target_include_directories(quirewise_pdf_layout_extract_test PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_link_libraries(quirewise_pdf_layout_extract_test PRIVATE
+            Quirewise::Pdf)
+        target_compile_definitions(quirewise_pdf_layout_extract_test PRIVATE
+            QW_T11_EXTRACT_VERTICAL_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/vertical"
+            QW_T11_EXTRACT_COMPLEX_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/complex"
+            QW_T11_EXTRACT_LAYOUT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/layout"
+            QW_T11_EXTRACT_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+        add_test(NAME quirewise_pdf_layout_extract
+                 COMMAND quirewise_pdf_layout_extract_test)
+    endif()
     add_executable(quirewise_pdf_semantic_test tests/pdf_semantic_test.c)
     target_compile_features(quirewise_pdf_semantic_test PRIVATE c_std_11)
     target_include_directories(quirewise_pdf_semantic_test PRIVATE
@@ -743,6 +1041,9 @@ if(BUILD_TESTING)
     add_test(NAME quirewise_pdf_page_analysis_fastpath
              COMMAND quirewise_pdf_page_analysis_fastpath_test)
 
+    # Composition/lifecycle/image-decode white-box suites also call private
+    # object/stream entry points (qw_pdf_open and below); keep them static.
+    if(NOT QUIREWISE_BUILD_SHARED)
     add_executable(quirewise_pdf_compose_test tests/pdf_compose_test.c)
     target_compile_features(quirewise_pdf_compose_test PRIVATE c_std_11)
     target_include_directories(quirewise_pdf_compose_test PRIVATE
@@ -752,6 +1053,11 @@ if(BUILD_TESTING)
         QW_PDF_COMPOSE_MINIMAL="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/minimal.pdf"
         QW_PDF_COMPOSE_XREFSTREAM="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/xrefstream.pdf"
         QW_PDF_COMPOSE_COMPRESSED="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/compressed.pdf"
+        QW_PDF_COMPOSE_STRUCTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit/with-structure.pdf"
+        QW_PDF_COMPOSE_OUTLINES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/outlines-two-pages.pdf"
+        QW_PDF_COMPOSE_NAMED_DESTS="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/outlines-named-dests.pdf"
+        QW_PDF_COMPOSE_INLINE_DESTS="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/outlines-inline-dests.pdf"
+        QW_PDF_COMPOSE_INLINE_NAMES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/outlines-inline-names.pdf"
         QW_PDF_COMPOSE_ENCRYPTED="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/encrypted-rc4.pdf")
     add_test(NAME quirewise_pdf_compose COMMAND quirewise_pdf_compose_test)
 
@@ -785,6 +1091,7 @@ if(BUILD_TESTING)
         QW_PDF_JBIG2_SYMBOL_PBM="${_qw_jbig2_test_data}/symbol-dict.pbm"
         QW_PDF_JBIG2_BENCH="${_qw_jbig2_test_data}/bench-baseline.jb2")
     add_test(NAME quirewise_pdf_jbig2 COMMAND quirewise_pdf_jbig2_test)
+    endif()
 endif()
 
 if(QUIREWISE_BUILD_SHARED)
@@ -834,6 +1141,27 @@ if(QUIREWISE_BUILD_SHARED)
                 "    qw_pdf_edit_undo\n"
                 "    qw_pdf_edit_write\n")
         endif()
+        if(QUIREWISE_PDF_BUILD_PAGED)
+            string(APPEND _qw_pdf_export_extra
+                "    qw_pdf_paged_abi_version\n"
+                "    qw_pdf_paged_attach_render\n"
+                "    qw_pdf_paged_build\n"
+                "    qw_pdf_paged_close\n"
+                "    qw_pdf_paged_open_file\n"
+                "    qw_pdf_paged_open_memory\n"
+                "    qw_pdf_paged_page_count\n"
+                "    qw_pdf_paged_page_destroy\n"
+                "    qw_pdf_paged_page_fallback_reason\n"
+                "    qw_pdf_paged_page_image\n"
+                "    qw_pdf_paged_page_info\n"
+                "    qw_pdf_paged_page_order\n"
+                "    qw_pdf_paged_page_render\n"
+                "    qw_pdf_paged_page_run\n"
+                "    qw_pdf_paged_read_page\n"
+                "    qw_pdf_paged_replace_image\n"
+                "    qw_pdf_paged_save\n"
+                "    qw_pdf_paged_stats\n")
+        endif()
         if(NOT _qw_pdf_export_extra STREQUAL "")
             file(READ "${_qw_pdf_exports}" _qw_pdf_exports_text)
             string(APPEND _qw_pdf_exports_text "\n${_qw_pdf_export_extra}")
@@ -841,7 +1169,12 @@ if(QUIREWISE_BUILD_SHARED)
                 "${CMAKE_CURRENT_BINARY_DIR}/quirewise_pdf_extra.def")
             file(WRITE "${_qw_pdf_exports}" "${_qw_pdf_exports_text}")
         endif()
-        target_link_options(quirewise_pdf PRIVATE "${_qw_pdf_exports}")
+        if(MSVC)
+            target_link_options(quirewise_pdf PRIVATE
+                "/DEF:${_qw_pdf_exports}")
+        else()
+            target_link_options(quirewise_pdf PRIVATE "${_qw_pdf_exports}")
+        endif()
     else()
         set(_qw_pdf_exports
             "${CMAKE_CURRENT_SOURCE_DIR}/cmake/quirewise_pdf.map")
@@ -883,6 +1216,27 @@ if(QUIREWISE_BUILD_SHARED)
                 "    qw_pdf_edit_text_warning_count;\n"
                 "    qw_pdf_edit_undo;\n"
                 "    qw_pdf_edit_write;\n")
+        endif()
+        if(QUIREWISE_PDF_BUILD_PAGED)
+            string(APPEND _qw_pdf_export_lines
+                "    qw_pdf_paged_abi_version;\n"
+                "    qw_pdf_paged_attach_render;\n"
+                "    qw_pdf_paged_build;\n"
+                "    qw_pdf_paged_close;\n"
+                "    qw_pdf_paged_open_file;\n"
+                "    qw_pdf_paged_open_memory;\n"
+                "    qw_pdf_paged_page_count;\n"
+                "    qw_pdf_paged_page_destroy;\n"
+                "    qw_pdf_paged_page_fallback_reason;\n"
+                "    qw_pdf_paged_page_image;\n"
+                "    qw_pdf_paged_page_info;\n"
+                "    qw_pdf_paged_page_order;\n"
+                "    qw_pdf_paged_page_render;\n"
+                "    qw_pdf_paged_page_run;\n"
+                "    qw_pdf_paged_read_page;\n"
+                "    qw_pdf_paged_replace_image;\n"
+                "    qw_pdf_paged_save;\n"
+                "    qw_pdf_paged_stats;\n")
         endif()
         if(NOT _qw_pdf_export_lines STREQUAL "")
             file(READ "${_qw_pdf_exports}" _qw_pdf_exports_text)

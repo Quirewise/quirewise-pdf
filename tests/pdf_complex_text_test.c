@@ -25,6 +25,8 @@
 #include "quirewise/pdf/pdf.h"
 #include "pdf_complex_text.h"
 
+int qw_pdf_complex_bidi_bracket(uint32_t scalar, uint32_t *paired_scalar);
+
 #ifndef QW_T10_COMPLEX_DIR
 #  define QW_T10_COMPLEX_DIR "tests/fixtures/complex"
 #endif
@@ -665,6 +667,52 @@ static void test_devanagari(void) {
     qw_report_destroy(report);
 }
 
+static void test_bidi_bracket_pairs(void) {
+    static const uint32_t open[] = {'(', '[', '{'};
+    static const uint32_t close[] = {')', ']', '}'};
+    uint32_t pair = 0u;
+    size_t i;
+    for (i = 0u; i < sizeof(open) / sizeof(open[0]); ++i) {
+        pair = 0u;
+        CHECK((qw_pdf_complex_bidi_bracket(open[i], &pair) == 1 &&
+                  pair == close[i]));
+        pair = 0u;
+        CHECK((qw_pdf_complex_bidi_bracket(close[i], &pair) == 2 &&
+                  pair == open[i]));
+    }
+    CHECK((qw_pdf_complex_bidi_bracket('a', &pair) == 0));
+    CHECK((qw_pdf_complex_bidi_bracket('(', NULL) == 1));
+}
+
+static void test_bidi_brackets(void) {
+    QwPdfLayoutSnapshot *snap = NULL;
+    QwReport *report = qw_report_create();
+    QwError error;
+    int status = build_complex_named(QW_T10_COMPLEX_DIR,
+                                     "t10_bidi_brackets.pdf", &snap, report,
+                                     &error);
+    CHECK(status == QW_STATUS_OK && snap != NULL);
+    if (status == QW_STATUS_OK && snap != NULL) {
+        /* RTL base: א a (a ב) b. The bracket pair encloses an RTL (embedded
+         * direction) strong ב as well as LTR a, so N0 sets both brackets to
+         * the embedded RTL type; without N0 the opening bracket between two
+         * LTR clusters would resolve as LTR. */
+        const QwPdfLayoutCluster *open = cluster_at(snap, 4u);
+        const QwPdfLayoutCluster *close = cluster_at(snap, 8u);
+        CHECK(open != NULL && close != NULL);
+        if (open != NULL) {
+            CHECK(open->direction == QW_PDF_LAYOUT_DIRECTION_RTL);
+            CHECK((open->flags & QW_PDF_LAYOUT_CLUSTER_FLAG_RTL) != 0u);
+        }
+        if (close != NULL) {
+            CHECK(close->direction == QW_PDF_LAYOUT_DIRECTION_RTL);
+            CHECK((close->flags & QW_PDF_LAYOUT_CLUSTER_FLAG_RTL) != 0u);
+        }
+    }
+    qw_pdf_layout_snapshot_destroy(&snap);
+    qw_report_destroy(report);
+}
+
 static void test_extb_nobmp(void) {
     QwPdfLayoutSnapshot *snap = NULL;
     QwPdfLayoutInfo info;
@@ -1242,6 +1290,8 @@ int main(void) {
     test_arabic();
     test_hebrew_digits();
     test_latin_hebrew();
+    test_bidi_bracket_pairs();
+    test_bidi_brackets();
     test_devanagari();
     test_extb_nobmp();
     test_actualtext();

@@ -10,6 +10,64 @@
  * text.  Coverage limits are documented.
  */
 
+#ifdef QUIREWISE_PDF_USE_UNICODE
+
+#include "pdf_complex_internal.h"
+#include "quirewise/unicode/unicode.h"
+
+_Static_assert((int)QW_COMPLEX_BIDI_L == (int)QWU_BIDI_L, "bidi L mismatch");
+_Static_assert((int)QW_COMPLEX_BIDI_R == (int)QWU_BIDI_R, "bidi R mismatch");
+_Static_assert((int)QW_COMPLEX_BIDI_EN == (int)QWU_BIDI_EN, "bidi EN mismatch");
+_Static_assert((int)QW_COMPLEX_BIDI_AN == (int)QWU_BIDI_AN, "bidi AN mismatch");
+_Static_assert((int)QW_COMPLEX_BIDI_WS == (int)QWU_BIDI_WS, "bidi WS mismatch");
+_Static_assert((int)QW_COMPLEX_BIDI_ON == (int)QWU_BIDI_ON, "bidi ON mismatch");
+
+int qw_pdf_complex_is_whitespace(uint32_t scalar) {
+    return qwu_is_whitespace(scalar);
+}
+
+int qw_pdf_complex_is_combining(uint32_t scalar) {
+    return qwu_is_combining(scalar);
+}
+
+int qw_pdf_complex_is_indic(uint32_t scalar) {
+    return qwu_is_indic(scalar);
+}
+
+int qw_pdf_complex_is_prebase_matra(uint32_t scalar) {
+    return qwu_is_prebase_matra(scalar);
+}
+
+int qw_pdf_complex_is_indic_base(uint32_t scalar) {
+    return qwu_is_indic_base(scalar);
+}
+
+int qw_pdf_complex_bidi_class(uint32_t scalar) {
+    return (int)qwu_bidi_class(scalar);
+}
+
+int qw_pdf_complex_bidi_bracket(uint32_t scalar, uint32_t *paired_scalar) {
+    return (int)qwu_bidi_bracket(scalar, paired_scalar);
+}
+
+int qw_pdf_complex_expand_latin_ligature(uint32_t scalar,
+                                         const uint32_t **out_scalars,
+                                         uint32_t *out_count) {
+    return qwu_expand_latin_ligature(scalar, out_scalars, out_count);
+}
+
+int qw_pdf_complex_is_latin_ligature_seq(const uint32_t *scalars,
+                                         uint32_t count) {
+    return qwu_is_latin_ligature_sequence(scalars, count);
+}
+
+int qw_pdf_complex_is_arabic_ligature_seq(const uint32_t *scalars,
+                                          uint32_t count) {
+    return qwu_is_arabic_ligature_sequence(scalars, count);
+}
+
+#else
+
 #include "pdf_complex_internal.h"
 
 typedef struct QwComplexRange {
@@ -341,3 +399,21 @@ int qw_pdf_complex_is_arabic_ligature_seq(const uint32_t *scalars,
     }
     return 0;
 }
+
+int qw_pdf_complex_bidi_bracket(uint32_t scalar, uint32_t *paired_scalar) {
+    uint32_t pair = 0u;
+    int kind = 0;
+    switch (scalar) {
+    case 0x28u: pair = 0x29u; kind = 1; break; /* ( ) */
+    case 0x29u: pair = 0x28u; kind = 2; break;
+    case 0x5Bu: pair = 0x5Du; kind = 1; break; /* [ ] */
+    case 0x5Du: pair = 0x5Bu; kind = 2; break;
+    case 0x7Bu: pair = 0x7Du; kind = 1; break; /* { } */
+    case 0x7Du: pair = 0x7Bu; kind = 2; break;
+    default: break;
+    }
+    if (paired_scalar != NULL) *paired_scalar = pair;
+    return kind;
+}
+
+#endif /* QUIREWISE_PDF_USE_UNICODE */

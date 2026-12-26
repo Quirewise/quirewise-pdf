@@ -9,7 +9,12 @@
  *
  * Output is deterministic: page objects come first in page order, referenced
  * objects follow in discovery order, and no timestamp, random value or file id
- * is written. Streams keep their original filter chain and raw bytes.
+ * is written. Streams keep their original filter chain and raw bytes. Merge
+ * and split retain the first source's root /Outlines only when all of its
+ * pages are selected, remapping page destinations through the page map, and
+ * retain a /Dests dictionary or /Names /Dests destination tree (indirect or
+ * inline) with those outlines; form fields and tagged structure are still
+ * dropped.
  */
 
 #include <stdarg.h>
@@ -264,6 +269,10 @@ typedef struct QwPdfcState {
     size_t pages_tree;
     size_t catalog;
     size_t info_number;
+    size_t outline_number;
+    size_t outline_dests_number;
+    QwPdfObj *outline_dests_object;
+    int outline_dests_in_names;
     QwReport *report;
     int warned_structure;
     int borrow_docs; /* serializer over an existing document: do not close docs */
@@ -314,15 +323,27 @@ static int qw_pdfc_reserve(QwPdfcState *state, size_t capacity) {
 }
 
 static int qw_pdfc_include_structure(QwPdfcState *state) {
+    QwPdfDocument *first = state->doc_count > 0u ? state->docs[0] : NULL;
+    int dropped_outline = 0;
+    if (first != NULL && first->root != NULL &&
+        state->outline_number == 0u &&
+        qw_pdf_dict_get(first, first->root, "Outlines") != NULL) {
+        dropped_outline = 1;
+    }
     if (state->report == NULL || state->warned_structure) {
+        return QW_STATUS_OK;
+    }
+    if (!dropped_outline && first != NULL && first->root != NULL &&
+        qw_pdf_dict_get(first, first->root, "AcroForm") == NULL &&
+        qw_pdf_dict_get(first, first->root, "StructTreeRoot") == NULL) {
         return QW_STATUS_OK;
     }
     state->warned_structure = 1;
     return qw_report_add_warning(
         state->report, "pdf/compose_structure_dropped",
-        "outlines, form fields and tagged structure are not copied by "
-        "composition (merge, split or edit); page content and reachable "
-        "page-level objects are preserved",
+        "form fields, tagged structure and outlines not retained by this "
+        "composition are not copied; page content and reachable page-level "
+        "objects are preserved",
         NULL);
 }
 
@@ -386,6 +407,72 @@ static int qw_pdfc_ensure(QwPdfcState *state, size_t doc_index,
     }
     if (out_number != NULL) {
         *out_number = assigned;
+    }
+    return QW_STATUS_OK;
+}
+
+static int qw_pdfc_copy_outlines(QwPdfcState *state) {
+    QwPdfDocument *first = state->doc_count > 0u ? state->docs[0] : NULL;
+    QwPdfObj *outlines;
+    size_t i, pages;
+    int status;
+    if (state->borrow_docs) return QW_STATUS_OK;
+    if (first == NULL || first->root == NULL) return QW_STATUS_OK;
+    outlines = qw_pdf_dict_get(first, first->root, "Outlines");
+    while (outlines != NULL && outlines->kind == QW_PDF_REF) {
+        QwPdfObj *next = qw_pdf_resolve(first, outlines);
+        if (next == outlines) break;
+        outlines = next;
+    }
+    if (outlines == NULL || outlines->kind != QW_PDF_DICT ||
+        outlines->object_number <= 0)
+        return QW_STATUS_OK;
+    pages = qw_pdf_page_count(first);
+    if (pages == 0u) return QW_STATUS_OK;
+    for (i = 0u; i < pages; i++) {
+        const QwPdfPage *page = qw_pdf_page(first, i);
+        size_t destination = 0u;
+        if (page == NULL || page->dict == NULL ||
+            page->dict->object_number <= 0 ||
+            !qw_pdfc_page_number(state, 0u, page->dict->object_number,
+                                 &destination) ||
+            destination == 0u) {
+            return QW_STATUS_OK;
+        }
+    }
+    status = qw_pdfc_ensure(state, 0u, outlines, &state->outline_number);
+    if (status != QW_STATUS_OK) return status;
+    {
+        QwPdfObj *dests = qw_pdf_dict_get(first, first->root, "Dests");
+        if (dests != NULL && dests->kind == QW_PDF_DICT) {
+            if (dests->object_number > 0) {
+                return qw_pdfc_ensure(state, 0u, dests,
+                                      &state->outline_dests_number);
+            }
+            state->outline_dests_object = dests;
+            return QW_STATUS_OK;
+        }
+        {
+            QwPdfObj *names = qw_pdf_dict_get(first, first->root, "Names");
+            if (names != NULL && names->kind == QW_PDF_DICT) {
+                QwPdfObj *names_dests =
+                    qw_pdf_dict_get(first, names, "Dests");
+                if (names_dests != NULL &&
+                    (names_dests->kind == QW_PDF_DICT ||
+                     names_dests->kind == QW_PDF_STREAM)) {
+                    state->outline_dests_in_names = 1;
+                    if (names_dests->object_number > 0) {
+                        return qw_pdfc_ensure(
+                            state, 0u, names_dests,
+                            &state->outline_dests_number);
+                    }
+                    if (names_dests->kind == QW_PDF_DICT) {
+                        state->outline_dests_object = names_dests;
+                        return QW_STATUS_OK;
+                    }
+                }
+            }
+        }
     }
     return QW_STATUS_OK;
 }
@@ -789,6 +876,35 @@ static int qw_pdfc_build_catalog(QwPdfcState *state) {
         return status;
     }
     out = &state->bodies[state->catalog];
+    if (state->outline_number != 0u) {
+        status = qw_pdfc_printf(
+            out, "<<\n/Type /Catalog\n/Pages %zu 0 R\n/Outlines %zu 0 R\n",
+            state->pages_tree, state->outline_number);
+        if (status != QW_STATUS_OK) return status;
+        if (state->outline_dests_number != 0u) {
+            status = qw_pdfc_printf(
+                out, state->outline_dests_in_names
+                         ? "/Names << /Dests %zu 0 R >>\n"
+                         : "/Dests %zu 0 R\n",
+                state->outline_dests_number);
+            if (status != QW_STATUS_OK) return status;
+        } else if (state->outline_dests_object != NULL) {
+            status = qw_pdfc_puts(
+                out, state->outline_dests_in_names
+                         ? "/Names << /Dests "
+                         : "/Dests ");
+            if (status == QW_STATUS_OK) {
+                status = qw_pdfc_value(state, 0u,
+                                       state->outline_dests_object, out);
+            }
+            if (status == QW_STATUS_OK) {
+                status = qw_pdfc_puts(
+                    out, state->outline_dests_in_names ? " >>\n" : "\n");
+            }
+            if (status != QW_STATUS_OK) return status;
+        }
+        return qw_pdfc_puts(out, ">>");
+    }
     return qw_pdfc_printf(out,
                           "<<\n/Type /Catalog\n/Pages %zu 0 R\n>>",
                           state->pages_tree);
@@ -1012,6 +1128,10 @@ static int qw_pdfc_plan(QwPdfcState *state) {
         }
     }
     status = qw_pdfc_build_pages_tree(state);
+    if (status != QW_STATUS_OK) {
+        return status;
+    }
+    status = qw_pdfc_copy_outlines(state);
     if (status != QW_STATUS_OK) {
         return status;
     }

@@ -21,6 +21,15 @@ static unsigned qw_pdfw_be16(const uint8_t *p) {
     return ((unsigned)p[0] << 8) | p[1];
 }
 
+static unsigned qw_pdfw_le16(const uint8_t *p) {
+    return (unsigned)p[0] | ((unsigned)p[1] << 8);
+}
+
+static unsigned qw_pdfw_le32(const uint8_t *p) {
+    return (unsigned)p[0] | ((unsigned)p[1] << 8) |
+           ((unsigned)p[2] << 16) | ((unsigned)p[3] << 24);
+}
+
 static int qw_pdfw_png_unfilter(const uint8_t *raw, size_t raw_size,
                                 size_t stride, size_t height, int bpp,
                                 uint8_t *out) {
@@ -599,6 +608,354 @@ static int qw_pdfw_jpeg_info(const uint8_t *data, size_t size,
     return 0;
 }
 
+static int qw_pdfw_bmp_rle8(const uint8_t *data, size_t size,
+                            uint8_t *indices, unsigned width,
+                            unsigned height) {
+    size_t position = 0u, x = 0u, y = 0u;
+    int ended = 0;
+    while (position < size) {
+        unsigned command = data[position++];
+        unsigned value, i;
+        if (command > 0u) {
+            if (position >= size || x + command > width ||
+                y >= (size_t)height)
+                return 0;
+            value = data[position++];
+            for (i = 0u; i < command; i++)
+                indices[y * width + x++] = (uint8_t)value;
+        } else {
+            unsigned opcode;
+            if (position >= size) return 0;
+            opcode = data[position++];
+            if (opcode == 0u) {
+                x = 0u;
+                y++;
+            } else if (opcode == 1u) {
+                ended = 1;
+                break;
+            } else if (opcode == 2u) {
+                unsigned dx, dy;
+                if (position + 2u > size) return 0;
+                dx = data[position++];
+                dy = data[position++];
+                if (x + dx > width || y + dy > height) return 0;
+                x += dx;
+                y += dy;
+            } else {
+                size_t bytes = (size_t)opcode + ((size_t)opcode & 1u);
+                if (position + bytes > size || x + opcode > width ||
+                    y >= (size_t)height)
+                    return 0;
+                for (i = 0u; i < opcode; i++) {
+                    indices[y * width + x++] = data[position + i];
+                }
+                position += bytes;
+            }
+        }
+    }
+    return ended;
+}
+
+static int qw_pdfw_bmp_rle4(const uint8_t *data, size_t size,
+                            uint8_t *indices, unsigned width,
+                            unsigned height) {
+    size_t position = 0u, x = 0u, y = 0u;
+    int ended = 0;
+    while (position < size) {
+        unsigned command = data[position++];
+        if (command > 0u) {
+            unsigned value, i;
+            if (position >= size || x + command > width ||
+                y >= (size_t)height)
+                return 0;
+            value = data[position++];
+            for (i = 0u; i < command; i++) {
+                indices[y * width + x++] =
+                    (uint8_t)((i % 2u == 0u) ? (value >> 4)
+                                            : (value & 0x0Fu));
+            }
+        } else {
+            unsigned opcode;
+            if (position >= size) return 0;
+            opcode = data[position++];
+            if (opcode == 0u) {
+                x = 0u;
+                y++;
+            } else if (opcode == 1u) {
+                ended = 1;
+                break;
+            } else if (opcode == 2u) {
+                unsigned dx, dy;
+                if (position + 2u > size) return 0;
+                dx = data[position++];
+                dy = data[position++];
+                if (x + dx > width || y + dy > height) return 0;
+                x += dx;
+                y += dy;
+            } else {
+                size_t packed = ((size_t)opcode + 1u) / 2u;
+                size_t bytes = (packed + 1u) & ~(size_t)1u;
+                unsigned i;
+                if (position + bytes > size || x + opcode > width ||
+                    y >= (size_t)height)
+                    return 0;
+                for (i = 0u; i < opcode; i++) {
+                    unsigned byte = data[position + i / 2u];
+                    indices[y * width + x++] =
+                        (uint8_t)((i % 2u == 0u) ? (byte >> 4)
+                                                : (byte & 0x0Fu));
+                }
+                position += bytes;
+            }
+        }
+    }
+    return ended;
+}
+
+static int qw_pdfw_bmp_decode(QwArena *arena, const QwImage *image,
+                              QwPdfWImage *out) {
+    const uint8_t *data = image->data;
+    size_t size = image->size;
+    unsigned offset, dib_size, width, height_bytes, planes, bpp, compression;
+    unsigned palette_offset = 0u, palette_entries = 0u;
+    uint32_t mask_r = 0u, mask_g = 0u, mask_b = 0u;
+    unsigned shift_r = 0u, shift_g = 0u, shift_b = 0u;
+    uint32_t max_r = 0u, max_g = 0u, max_b = 0u;
+    size_t height, row_bytes, pixel_bytes, y, x;
+    uint8_t *rgb;
+    if (size < 54u || data[0] != 'B' || data[1] != 'M')
+        return 0;
+    offset = qw_pdfw_le32(data + 10u);
+    dib_size = qw_pdfw_le32(data + 14u);
+    width = qw_pdfw_le32(data + 18u);
+    height_bytes = qw_pdfw_le32(data + 22u);
+    planes = qw_pdfw_le16(data + 26u);
+    bpp = qw_pdfw_le16(data + 28u);
+    compression = qw_pdfw_le32(data + 30u);
+    if (dib_size < 40u || offset < 14u + dib_size || offset > size ||
+        width == 0u || width > 65535u || height_bytes == 0u ||
+        height_bytes == 0x80000000u || planes != 1u ||
+        !((compression == 0u &&
+           (bpp == 1u || bpp == 4u || bpp == 8u || bpp == 24u ||
+            bpp == 32u)) ||
+          (compression == 1u && bpp == 8u) ||
+          (compression == 2u && bpp == 4u) ||
+          (compression == 3u && (bpp == 16u || bpp == 32u))))
+        return 0;
+    {
+        int32_t signed_height = (int32_t)height_bytes;
+        height = signed_height < 0
+                     ? (size_t)(-(int64_t)signed_height)
+                     : (size_t)signed_height;
+    }
+    if (height == 0u || height > 65535u)
+        return 0;
+    if ((compression == 1u || compression == 2u) &&
+        (int32_t)height_bytes < 0)
+        return 0;
+    if (compression == 3u) {
+        uint32_t limit = bpp == 16u ? 0xFFFFu : 0xFFFFFFFFu;
+        if (size < 66u || offset < 66u ||
+            (dib_size > 52u && size < 70u))
+            return 0;
+        mask_r = qw_pdfw_le32(data + 54u);
+        mask_g = qw_pdfw_le32(data + 58u);
+        mask_b = qw_pdfw_le32(data + 62u);
+        if (mask_r == 0u || mask_g == 0u || mask_b == 0u ||
+            mask_r > limit || mask_g > limit || mask_b > limit ||
+            (mask_r & mask_g) != 0u || (mask_r & mask_b) != 0u ||
+            (mask_g & mask_b) != 0u)
+            return 0;
+        while ((mask_r & 1u) == 0u) { mask_r >>= 1; shift_r++; }
+        while ((mask_g & 1u) == 0u) { mask_g >>= 1; shift_g++; }
+        while ((mask_b & 1u) == 0u) { mask_b >>= 1; shift_b++; }
+        max_r = mask_r;
+        max_g = mask_g;
+        max_b = mask_b;
+        {
+            uint32_t alpha_mask = dib_size >= 56u
+                                      ? qw_pdfw_le32(data + 66u) : 0u;
+            if (alpha_mask != 0u) return 0;
+        }
+    }
+    if (bpp <= 8u) {
+        unsigned clrused = qw_pdfw_le32(data + 46u);
+        unsigned max_entries = 1u << bpp;
+        if (clrused == 0u) clrused = max_entries;
+        if (clrused > max_entries)
+            return 0;
+        palette_offset = 14u + dib_size;
+        palette_entries = clrused;
+        if ((size_t)palette_offset +
+                (size_t)palette_entries * 4u > offset ||
+            (size_t)palette_offset +
+                    (size_t)palette_entries * 4u >
+                size)
+            return 0;
+    }
+    if (compression == 0u || compression == 3u) {
+        row_bytes = (((size_t)width * (size_t)bpp + 31u) / 32u) * 4u;
+        if (height > ((size_t)-1) / row_bytes ||
+            row_bytes * height > size - offset)
+            return 0;
+    } else {
+        if ((size_t)width * height > 16u * 1024u * 1024u)
+            return 0;
+        row_bytes = 0u;
+    }
+    pixel_bytes = (size_t)width * height * 3u;
+    rgb = (uint8_t *)qw_arena_alloc(arena, pixel_bytes, 1);
+    if (rgb == NULL)
+        return 0;
+    if (compression == 3u) {
+        for (y = 0u; y < height; y++) {
+            int bottom_up = (int32_t)height_bytes > 0;
+            size_t source_y = bottom_up ? height - 1u - y : y;
+            const uint8_t *source =
+                data + offset + source_y * row_bytes;
+            uint8_t *destination = rgb + y * (size_t)width * 3u;
+            for (x = 0u; x < (size_t)width; x++) {
+                uint32_t pixel = bpp == 16u
+                                     ? (uint32_t)qw_pdfw_le16(source + x * 2u)
+                                     : qw_pdfw_le32(source + x * 4u);
+                uint32_t red = (pixel >> shift_r) & max_r;
+                uint32_t green = (pixel >> shift_g) & max_g;
+                uint32_t blue = (pixel >> shift_b) & max_b;
+                destination[x * 3u] = (uint8_t)(
+                    ((uint64_t)red * 255u + max_r / 2u) / max_r);
+                destination[x * 3u + 1u] = (uint8_t)(
+                    ((uint64_t)green * 255u + max_g / 2u) / max_g);
+                destination[x * 3u + 2u] = (uint8_t)(
+                    ((uint64_t)blue * 255u + max_b / 2u) / max_b);
+            }
+        }
+        out->data = rgb;
+        out->size = pixel_bytes;
+        out->width = width;
+        out->height = (unsigned)height;
+        out->jpeg = 0;
+        out->ccitt = 0;
+        out->jbig2 = 0;
+        out->components = 3;
+        out->cmyk = 0;
+        out->bits = 8;
+        return 1;
+    }
+    if (compression != 0u) {
+        size_t pixel_count = (size_t)width * height;
+        uint8_t *indices =
+            (uint8_t *)qw_arena_alloc(arena, pixel_count, 1);
+        if (indices == NULL) return 0;
+        memset(indices, 0, pixel_count);
+        if ((compression == 1u
+                 ? !qw_pdfw_bmp_rle8(data + offset, size - offset, indices,
+                                     width, (unsigned)height)
+                 : !qw_pdfw_bmp_rle4(data + offset, size - offset, indices,
+                                     width, (unsigned)height)))
+            return 0;
+        for (y = 0u; y < height; y++) {
+            size_t source_y = height - 1u - y;
+            uint8_t *destination = rgb + y * (size_t)width * 3u;
+            for (x = 0u; x < (size_t)width; x++) {
+                unsigned index = indices[source_y * width + x];
+                const uint8_t *entry;
+                if (index >= palette_entries) return 0;
+                entry = data + palette_offset + (size_t)index * 4u;
+                destination[x * 3u] = entry[2];
+                destination[x * 3u + 1u] = entry[1];
+                destination[x * 3u + 2u] = entry[0];
+            }
+        }
+        out->data = rgb;
+        out->size = pixel_bytes;
+        out->width = width;
+        out->height = (unsigned)height;
+        out->jpeg = 0;
+        out->ccitt = 0;
+        out->jbig2 = 0;
+        out->components = 3;
+        out->cmyk = 0;
+        out->bits = 8;
+        return 1;
+    }
+    {
+        int composite_alpha = 0;
+        if (bpp == 32u) {
+            for (y = 0u; y < height && !composite_alpha; y++) {
+                int bottom_up = (int32_t)height_bytes > 0;
+                size_t source_y = bottom_up ? height - 1u - y : y;
+                const uint8_t *source =
+                    data + offset + source_y * row_bytes;
+                for (x = 0u; x < (size_t)width; x++) {
+                    unsigned alpha = source[x * 4u + 3u];
+                    if (alpha != 0u) {
+                        composite_alpha = 1;
+                        break;
+                    }
+                }
+            }
+        }
+    for (y = 0u; y < height; y++) {
+        int bottom_up = (int32_t)height_bytes > 0;
+        size_t source_y = bottom_up ? height - 1u - y : y;
+        const uint8_t *source = data + offset + source_y * row_bytes;
+        uint8_t *destination = rgb + y * (size_t)width * 3u;
+        for (x = 0u; x < (size_t)width; x++) {
+            if (bpp == 32u && composite_alpha) {
+                unsigned alpha = source[x * 4u + 3u];
+                unsigned inverse = 255u - alpha;
+                destination[x * 3u] =
+                    (uint8_t)((source[x * 4u + 2u] * alpha +
+                               255u * inverse + 127u) / 255u);
+                destination[x * 3u + 1u] =
+                    (uint8_t)((source[x * 4u + 1u] * alpha +
+                               255u * inverse + 127u) / 255u);
+                destination[x * 3u + 2u] =
+                    (uint8_t)((source[x * 4u] * alpha +
+                               255u * inverse + 127u) / 255u);
+            } else {
+                if (bpp == 24u || bpp == 32u) {
+                    size_t offset_in =
+                        x * (bpp == 32u ? 4u : 3u);
+                    destination[x * 3u] = source[offset_in + 2u];
+                    destination[x * 3u + 1u] = source[offset_in + 1u];
+                    destination[x * 3u + 2u] = source[offset_in];
+                } else {
+                    unsigned index;
+                    const uint8_t *entry;
+                    if (bpp == 8u) {
+                        index = source[x];
+                    } else {
+                        size_t bit = x * (size_t)bpp;
+                        index = ((unsigned)source[bit / 8u] >>
+                                 (8u - bpp -
+                                  (unsigned)(bit % 8u))) &
+                                ((1u << bpp) - 1u);
+                    }
+                    if (index >= palette_entries)
+                        return 0;
+                    entry = data + palette_offset + (size_t)index * 4u;
+                    destination[x * 3u] = entry[2];
+                    destination[x * 3u + 1u] = entry[1];
+                    destination[x * 3u + 2u] = entry[0];
+                }
+            }
+        }
+    }
+    }
+    out->data = rgb;
+    out->size = pixel_bytes;
+    out->width = width;
+    out->height = (unsigned)height;
+    out->jpeg = 0;
+    out->ccitt = 0;
+    out->jbig2 = 0;
+    out->components = 3;
+    out->cmyk = 0;
+    out->bits = 8;
+    return 1;
+}
+
 QW_PDF_WRITE_LOCAL long qw_pdfw_add_image(QwPdfWriter *writer, const QwImage *image) {
     QwPdfWImage decoded;
     QwPdfWImage *grown;
@@ -641,6 +998,11 @@ QW_PDF_WRITE_LOCAL long qw_pdfw_add_image(QwPdfWriter *writer, const QwImage *im
         decoded.jpeg = 1;
         decoded.components = components;
         decoded.cmyk = components == 4;
+    } else if (image->size >= 2u && image->data[0] == 'B' &&
+               image->data[1] == 'M') {
+        if (!qw_pdfw_bmp_decode(writer->arena, image, &decoded)) {
+            return -1;
+        }
     } else {
         return -1;
     }
@@ -693,9 +1055,17 @@ QW_PDF_WRITE_LOCAL long qw_pdfw_add_rgba_image(QwPdfWriter *writer,
     uint8_t *rgb;
     size_t pixels;
     size_t index;
-    if (writer == NULL || rgba == NULL || width == 0u || height == 0u ||
-        (size_t)width > SIZE_MAX / 4u ||
-        (size_t)height > SIZE_MAX / ((size_t)width * 4u)) {
+    if (writer == NULL || rgba == NULL || width == 0u || height == 0u) {
+        return -1;
+    }
+#if SIZE_MAX <= UINT32_MAX
+    /* Only meaningful where size_t is 32-bit; on 64-bit every unsigned
+     * width fits after multiplication by four. */
+    if ((size_t)width > SIZE_MAX / 4u) {
+        return -1;
+    }
+#endif
+    if ((size_t)height > SIZE_MAX / ((size_t)width * 4u)) {
         return -1;
     }
     pixels = (size_t)width * (size_t)height;

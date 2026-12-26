@@ -9,8 +9,198 @@
 #include "quirewise/pdf/internal/pdf_internal.h"
 #include "font/pdf_font.h"
 #include "pdf_write_private.h"
+#ifdef QUIREWISE_PDF_USE_UNICODE_NORMALIZATION
+#include "quirewise/unicode/unicode.h"
+#endif
 
 /* ------------------------------------------------------------- document --- */
+
+#ifdef QUIREWISE_PDF_USE_UNICODE_NORMALIZATION
+/*
+ * Returns an NFC copy of a NUL-terminated string in writer-arena memory.
+ * Invalid UTF-8 or a failed per-string allocation leaves the original bytes
+ * in place: NFC normalization is an opt-in output improvement and must not
+ * make text that the historical writer accepted disappear.
+ */
+static const char *qw_pdfw_normalize_string(QwArena *arena, const char *text) {
+    size_t length;
+    size_t capacity;
+    size_t written = 0u;
+    int valid = 0;
+    uint8_t *out;
+    if (text == NULL || text[0] == '\0') {
+        return text;
+    }
+    length = strlen(text);
+    capacity = qwu_utf8_nfc_normalize_length(
+        (const uint8_t *)text, length, &valid);
+    if (!valid || capacity == SIZE_MAX) {
+        return text;
+    }
+    out = (uint8_t *)qw_arena_alloc(arena, capacity + 1u, 1u);
+    if (out == NULL) {
+        return text;
+    }
+    if (!qwu_utf8_nfc_normalize((const uint8_t *)text, length, out, capacity,
+                                &written) ||
+        written != capacity) {
+        return text;
+    }
+    out[written] = '\0';
+    if (written == length && memcmp(out, text, length) == 0) {
+        return text;
+    }
+    return (const char *)out;
+}
+
+static QwRun *qw_pdfw_normalize_runs(QwArena *arena, const QwRun *runs,
+                                     size_t count) {
+    QwRun *copy;
+    size_t index;
+    if (count == 0u || runs == NULL) {
+        return NULL;
+    }
+    if (count > SIZE_MAX / sizeof(*copy)) {
+        return NULL;
+    }
+    copy = (QwRun *)qw_arena_alloc(arena, count * sizeof(*copy),
+                                   sizeof(void *));
+    if (copy == NULL) {
+        return NULL;
+    }
+    memcpy(copy, runs, count * sizeof(*copy));
+    for (index = 0u; index < count; index++) {
+        copy[index].text = qw_pdfw_normalize_string(arena, copy[index].text);
+    }
+    return copy;
+}
+
+/*
+ * Builds a Flow-view overlay whose generated prose is NFC. Code blocks stay
+ * byte-exact, and all links, styles, geometry, table topology and image
+ * payloads borrow from the input; the overlay is freed with the writer arena.
+ */
+QW_PDF_WRITE_LOCAL QwFlowView *qw_pdfw_normalize_flow(QwArena *arena,
+                                                      const QwFlowView *flow) {
+    QwFlowView *copy;
+    size_t section_index;
+    if (arena == NULL || flow == NULL) {
+        return NULL;
+    }
+    copy = (QwFlowView *)qw_arena_alloc(arena, sizeof(*copy), sizeof(void *));
+    if (copy == NULL) {
+        return NULL;
+    }
+    *copy = *flow;
+    if (flow->section_count == 0u) {
+        copy->sections = NULL;
+        return copy;
+    }
+    if (flow->sections == NULL ||
+        flow->section_count > SIZE_MAX / sizeof(*copy->sections)) {
+        return NULL;
+    }
+    copy->sections = (QwSection *)qw_arena_alloc(
+        arena, flow->section_count * sizeof(*copy->sections), sizeof(void *));
+    if (copy->sections == NULL) {
+        return NULL;
+    }
+    memcpy(copy->sections, flow->sections,
+           flow->section_count * sizeof(*copy->sections));
+    for (section_index = 0u; section_index < flow->section_count;
+         section_index++) {
+        const QwSection *source_section = &flow->sections[section_index];
+        QwSection *target_section = &copy->sections[section_index];
+        size_t block_index;
+        if (source_section->block_count == 0u) {
+            target_section->blocks = NULL;
+            continue;
+        }
+        if (source_section->blocks == NULL ||
+            source_section->block_count > SIZE_MAX / sizeof(*target_section->blocks)) {
+            return NULL;
+        }
+        target_section->blocks = (QwBlock *)qw_arena_alloc(
+            arena, source_section->block_count * sizeof(*target_section->blocks),
+            sizeof(void *));
+        if (target_section->blocks == NULL) {
+            return NULL;
+        }
+        memcpy(target_section->blocks, source_section->blocks,
+               source_section->block_count * sizeof(*target_section->blocks));
+        for (block_index = 0u; block_index < source_section->block_count;
+             block_index++) {
+            const QwBlock *source_block = &source_section->blocks[block_index];
+            QwBlock *target_block = &target_section->blocks[block_index];
+            if (target_block->kind != QW_BLOCK_CODE &&
+                source_block->run_count > 0u) {
+                target_block->runs = qw_pdfw_normalize_runs(
+                    arena, source_block->runs, source_block->run_count);
+                if (target_block->runs == NULL) {
+                    return NULL;
+                }
+            }
+            if (target_block->kind == QW_BLOCK_TABLE &&
+                source_block->table.cell_count > 0u) {
+                QwCell *cells;
+                size_t cell_index;
+                if (source_block->table.cells == NULL ||
+                    source_block->table.cell_count >
+                        SIZE_MAX / sizeof(*cells)) {
+                    return NULL;
+                }
+                cells = (QwCell *)qw_arena_alloc(
+                    arena, source_block->table.cell_count * sizeof(*cells),
+                    sizeof(void *));
+                if (cells == NULL) {
+                    return NULL;
+                }
+                memcpy(cells, source_block->table.cells,
+                       source_block->table.cell_count * sizeof(*cells));
+                target_block->table.cells = cells;
+                for (cell_index = 0u;
+                     cell_index < source_block->table.cell_count;
+                     cell_index++) {
+                    cells[cell_index].text = qw_pdfw_normalize_string(
+                        arena, cells[cell_index].text);
+                    if (cells[cell_index].run_count > 0u) {
+                        cells[cell_index].runs = qw_pdfw_normalize_runs(
+                            arena, cells[cell_index].runs,
+                            cells[cell_index].run_count);
+                        if (cells[cell_index].runs == NULL) {
+                            return NULL;
+                        }
+                    }
+                }
+            }
+            if (target_block->kind == QW_BLOCK_FIGURE) {
+                target_block->figure.caption = qw_pdfw_normalize_string(
+                    arena, target_block->figure.caption);
+                target_block->figure.image.alt = qw_pdfw_normalize_string(
+                    arena, target_block->figure.image.alt);
+            }
+        }
+    }
+    return copy;
+}
+
+static const QwMetadata *qw_pdfw_normalize_metadata(
+    QwArena *arena, const QwMetadata *metadata) {
+    QwMetadata *copy;
+    if (metadata == NULL) {
+        return NULL;
+    }
+    copy = (QwMetadata *)qw_arena_alloc(arena, sizeof(*copy), sizeof(void *));
+    if (copy == NULL) {
+        return NULL;
+    }
+    *copy = *metadata;
+    copy->title = qw_pdfw_normalize_string(arena, metadata->title);
+    copy->author = qw_pdfw_normalize_string(arena, metadata->author);
+    copy->subject = qw_pdfw_normalize_string(arena, metadata->subject);
+    return copy;
+}
+#endif
 
 /* UTF-8 -> UTF-16BE hex string for metadata; plain literal for ASCII. */
 static int qw_pdfw_has_non_ascii(const char *text) {
@@ -158,6 +348,64 @@ static int qw_pdfw_write_info(QwBuffer *out, const QwMetadata *metadata) {
  * It frees only its own buffers; writer pages, subsets and fonts stay with
  * the caller's cleanup path.
  */
+static int qw_pdfw_bookmark_title(QwBuffer *out, const char *text) {
+    const unsigned char *bytes = (const unsigned char *)text;
+    size_t size = text != NULL ? strlen(text) : 0u;
+    size_t i;
+    int status;
+    for (i = 0u; i < size; i++) {
+        if (bytes[i] >= 0x80u) break;
+    }
+    if (i == size) {
+        return qw_pdfw_string(out, text != NULL ? text : "", NULL);
+    }
+    status = qw_pdfw_puts(out, "<FEFF");
+    for (i = 0u; status == QW_STATUS_OK && i < size;) {
+        unsigned char c = bytes[i];
+        uint32_t code = 0xFFFDu;
+        size_t length = 1u;
+        if (c < 0x80u) {
+            code = c;
+        } else if (c >= 0xC2u && c <= 0xDFu && i + 1u < size &&
+                   (bytes[i + 1u] & 0xC0u) == 0x80u) {
+            code = ((uint32_t)(c & 0x1Fu) << 6) |
+                   ((uint32_t)bytes[i + 1u] & 0x3Fu);
+            length = 2u;
+        } else if (c >= 0xE0u && c <= 0xEFu && i + 2u < size &&
+                   (bytes[i + 1u] & 0xC0u) == 0x80u &&
+                   (bytes[i + 2u] & 0xC0u) == 0x80u) {
+            code = ((uint32_t)(c & 0x0Fu) << 12) |
+                   (((uint32_t)bytes[i + 1u] & 0x3Fu) << 6) |
+                   ((uint32_t)bytes[i + 2u] & 0x3Fu);
+            if (code < 0x800u || (code >= 0xD800u && code <= 0xDFFFu))
+                code = 0xFFFDu;
+            length = 3u;
+        } else if (c >= 0xF0u && c <= 0xF4u && i + 3u < size &&
+                   (bytes[i + 1u] & 0xC0u) == 0x80u &&
+                   (bytes[i + 2u] & 0xC0u) == 0x80u &&
+                   (bytes[i + 3u] & 0xC0u) == 0x80u) {
+            code = ((uint32_t)(c & 0x07u) << 18) |
+                   (((uint32_t)bytes[i + 1u] & 0x3Fu) << 12) |
+                   (((uint32_t)bytes[i + 2u] & 0x3Fu) << 6) |
+                   ((uint32_t)bytes[i + 3u] & 0x3Fu);
+            if (code < 0x10000u || code > 0x10FFFFu)
+                code = 0xFFFDu;
+            length = 4u;
+        }
+        if (code <= 0xFFFFu) {
+            status = qw_pdfw_printf(out, "%04X", (unsigned)code);
+        } else {
+            uint32_t value = code - 0x10000u;
+            status = qw_pdfw_printf(out, "%04X%04X",
+                                    (unsigned)(0xD800u + (value >> 10)),
+                                    (unsigned)(0xDC00u + (value & 0x3FFu)));
+        }
+        i += length;
+    }
+    if (status != QW_STATUS_OK) return status;
+    return qw_pdfw_puts(out, ">");
+}
+
 int qw_pdfw_document_write(QwPdfWriter *writer, const QwDocument *document,
                            QwPdfFont *embedded_font, QwPdfFont *cjk_font,
                            int have_subset,
@@ -179,6 +427,15 @@ int qw_pdfw_document_write(QwPdfWriter *writer, const QwDocument *document,
     size_t image_start;
     size_t annotation_start;
     size_t annotation_count = 0;
+    size_t outline_root;
+    size_t outline_count = writer->bookmark_count;
+    size_t outline_objects;
+    size_t *outline_parent = NULL;
+    size_t *outline_first = NULL;
+    size_t *outline_last = NULL;
+    size_t *outline_next = NULL;
+    size_t *outline_prev = NULL;
+    size_t *outline_desc = NULL;
     size_t info_object;
     size_t total_objects;
     size_t *offsets;
@@ -190,10 +447,23 @@ int qw_pdfw_document_write(QwPdfWriter *writer, const QwDocument *document,
     size_t intent_object = 0u;
 
     qw_buffer_init(&out);
+#ifdef QUIREWISE_PDF_USE_UNICODE_NORMALIZATION
+    {
+        const QwMetadata *source_metadata = metadata;
+        metadata = qw_pdfw_normalize_metadata(arena, source_metadata);
+        if (metadata == NULL && source_metadata != NULL) {
+            status = QW_STATUS_ERR_OUT_OF_MEMORY;
+            goto done;
+        }
+    }
+#endif
     font_object_count =
         (embedded_font != NULL || (cjk_font != NULL && cjk_glyphs->count > 0u))
             ? 18u
             : 9u;
+#ifdef QW_PDFW_FORWARD_SHAPING
+    if (writer->shaped) font_object_count = 22u;
+#endif
     for (i = 0; i < writer->page_count; i++) {
         annotation_count += writer->pages[i].link_count;
     }
@@ -214,7 +484,9 @@ int qw_pdfw_document_write(QwPdfWriter *writer, const QwDocument *document,
     } else {
         annotation_start = image_start + image_objects;
     }
-    info_object = annotation_start + annotation_count;
+    outline_root = annotation_start + annotation_count;
+    outline_objects = outline_count > 0u ? outline_count + 1u : 0u;
+    info_object = outline_root + outline_objects;
     total_objects = info_object;
 
     offsets = (size_t *)qw_arena_alloc(
@@ -229,20 +501,20 @@ int qw_pdfw_document_write(QwPdfWriter *writer, const QwDocument *document,
                                               : "%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
     /* 1: catalog */
     offsets[1] = out.size;
-    offsets[1] = out.size;
+    qw_pdfw_puts(&out, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R");
     if (pdfa) {
         qw_pdfw_printf(&out,
-                       "1 0 obj\n<< /Type /Catalog /Pages 2 0 R "
-                       "/Metadata %lu 0 R /OutputIntents [%lu 0 R] "
+                       " /Metadata %lu 0 R /OutputIntents [%lu 0 R] "
                        "/MarkInfo << /Marked true >> /Lang (en-US) "
-                       "/ViewerPreferences << /DisplayDocTitle true >> "
-                       ">>\nendobj\n",
+                       "/ViewerPreferences << /DisplayDocTitle true >>",
                        (unsigned long)metadata_object,
                        (unsigned long)intent_object);
-    } else {
-        qw_pdfw_printf(&out,
-                       "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
     }
+    if (outline_count > 0u) {
+        qw_pdfw_printf(&out, " /Outlines %lu 0 R",
+                       (unsigned long)outline_root);
+    }
+    qw_pdfw_puts(&out, " >>\nendobj\n");
     /* 2: pages tree */
     offsets[2] = out.size;
     qw_pdfw_puts(&out, "2 0 obj\n<< /Type /Pages /Kids [");
@@ -277,6 +549,12 @@ int qw_pdfw_document_write(QwPdfWriter *writer, const QwDocument *document,
                            (unsigned long)(base + page_objects +
                                            content_objects + 9u));
         }
+#ifdef QW_PDFW_FORWARD_SHAPING
+        if (writer->shaped)
+            qw_pdfw_printf(&out, "/F10 %lu 0 R ",
+                           (unsigned long)(base + page_objects +
+                                           content_objects + 18u));
+#endif
         if (cjk_font != NULL && cjk_glyphs->count > 0u) {
             qw_pdfw_printf(&out, "/F9 %lu 0 R ",
                            (unsigned long)(base + page_objects +
@@ -326,7 +604,7 @@ int qw_pdfw_document_write(QwPdfWriter *writer, const QwDocument *document,
         offsets[font_number] = out.size;
         if ((pdfa && i < 9u) ||
             (i >= 9u && i <= 12u && embedded_font == NULL) ||
-            (i >= 13u &&
+            (i >= 13u && i <= 17u &&
              (cjk_font == NULL || cjk_glyphs->count == 0u))) {
             qw_pdfw_printf(&out, "%lu 0 obj\nnull\nendobj\n",
                            (unsigned long)font_number);
@@ -490,6 +768,50 @@ int qw_pdfw_document_write(QwPdfWriter *writer, const QwDocument *document,
             (void)qw_buffer_append(&out, cmap.data, cmap.size);
             qw_pdfw_puts(&out, "\nendstream\nendobj\n");
             qw_buffer_free(&cmap);
+#ifdef QW_PDFW_FORWARD_SHAPING
+        } else if (i == 18u) {
+            qw_pdfw_printf(&out,
+                           "%lu 0 obj\n<< /Type /Font /Subtype /Type0 "
+                           "/BaseFont /NotoSans /Encoding /Identity-H "
+                           "/DescendantFonts [%lu 0 R] /ToUnicode %lu 0 R "
+                           ">>\nendobj\n",
+                           (unsigned long)font_number,
+                           (unsigned long)(font_number + 1u),
+                           (unsigned long)(font_number + 3u));
+        } else if (i == 19u) {
+            const QwPdfWGlyphs *g = writer->flow_glyphs;
+            size_t k;
+            qw_pdfw_printf(&out,
+                           "%lu 0 obj\n<< /Type /Font /Subtype /CIDFontType2 "
+                           "/BaseFont /NotoSans /CIDSystemInfo "
+                           "<< /Registry (Adobe) /Ordering (Identity) "
+                           "/Supplement 0 >> /FontDescriptor %lu 0 R "
+                           "/CIDToGIDMap %lu 0 R /W [1 [",
+                           (unsigned long)font_number,
+                           (unsigned long)(font_number - 9u),
+                           (unsigned long)(font_number + 1u));
+            for (k = 0; k < g->count; ++k)
+                qw_pdfw_printf(&out, "%u ", (unsigned)qw_pdf_font_advance(
+                                                embedded_font, g->gids[k]));
+            qw_pdfw_puts(&out, "]] >>\nendobj\n");
+        } else if (i == 20u) {
+            const QwPdfWGlyphs *g = writer->flow_glyphs;
+            size_t k;
+            qw_pdfw_printf(&out, "%lu 0 obj\n<< /Length %lu >>\nstream\n",
+                           (unsigned long)font_number,
+                           (unsigned long)(2u * (g->count + 1u)));
+            for (k = 0; k <= g->count; ++k) {
+                uint16_t gid = k ? g->gids[k - 1u] : 0u;
+                if (have_subset) gid = font_subset->map[gid];
+                if (gid == 0xFFFFu ||
+                    qw_buffer_append_byte(&out, (uint8_t)(gid >> 8)) != QW_STATUS_OK ||
+                    qw_buffer_append_byte(&out, (uint8_t)gid) != QW_STATUS_OK) {
+                    status = QW_STATUS_ERR_OUT_OF_MEMORY;
+                    goto done;
+                }
+            }
+            qw_pdfw_puts(&out, "\nendstream\nendobj\n");
+#endif
         } else if (i == 13u) {
             qw_pdfw_printf(&out,
                            "%lu 0 obj\n<< /Type /Font /Subtype /Type0 "
@@ -572,6 +894,33 @@ int qw_pdfw_document_write(QwPdfWriter *writer, const QwDocument *document,
                          "/CMapType 2 def\n"
                          "1 begincodespacerange\n<0000> <FFFF>\n"
                          "endcodespacerange\n");
+#ifdef QW_PDFW_FORWARD_SHAPING
+            if (i == 21u) {
+                const QwPdfWGlyphs *g = writer->flow_glyphs;
+                size_t k;
+                for (k = 0; k < g->count; ++k) {
+                    uint32_t cp = g->codepoints[k];
+                    if ((k % 100u) == 0u) {
+                        size_t chunk = g->count - k;
+                        qw_pdfw_printf(&cmap, "%u beginbfchar\n",
+                                       (unsigned)(chunk > 100u ? 100u : chunk));
+                    }
+                    if (cp > 0xFFFFu) {
+                        cp -= 0x10000u;
+                        qw_pdfw_printf(&cmap, "<%04X> <%04X%04X>\n",
+                                       (unsigned)(k + 1u),
+                                       (unsigned)(0xD800u + (cp >> 10)),
+                                       (unsigned)(0xDC00u + (cp & 1023u)));
+                    } else {
+                        qw_pdfw_printf(&cmap, "<%04X> <%04X>\n",
+                                       (unsigned)(k + 1u), (unsigned)cp);
+                    }
+                    if (k % 100u == 99u && k + 1u < g->count)
+                        qw_pdfw_puts(&cmap, "endbfchar\n");
+                }
+            } else
+#endif
+            {
             qw_pdfw_printf(&cmap, "%lu beginbfchar\n",
                            (unsigned long)cjk_glyphs->count);
             for (glyph_index = 0; glyph_index < cjk_glyphs->count;
@@ -582,6 +931,7 @@ int qw_pdfw_document_write(QwPdfWriter *writer, const QwDocument *document,
                 }
                 qw_pdfw_printf(&cmap, "<%04X> <%04X>\n", (unsigned)gid,
                                cjk_glyphs->codepoints[glyph_index]);
+            }
             }
             qw_pdfw_puts(&cmap,
                          "endbfchar\nendcmap CMapName currentdict /CMap "
@@ -766,6 +1116,108 @@ int qw_pdfw_document_write(QwPdfWriter *writer, const QwDocument *document,
             qw_pdfw_puts(&out, " >> >>\nendobj\n");
         }
     }
+    /* outline/bookmark items from Flow heading blocks */
+    if (outline_count > 0u) {
+        size_t nodes = outline_count + 1u;
+        size_t number;
+        size_t parent;
+        outline_parent = (size_t *)qw_arena_alloc(
+            arena, nodes * sizeof(size_t), sizeof(size_t));
+        outline_first = (size_t *)qw_arena_alloc(
+            arena, nodes * sizeof(size_t), sizeof(size_t));
+        outline_last = (size_t *)qw_arena_alloc(
+            arena, nodes * sizeof(size_t), sizeof(size_t));
+        outline_next = (size_t *)qw_arena_alloc(
+            arena, nodes * sizeof(size_t), sizeof(size_t));
+        outline_prev = (size_t *)qw_arena_alloc(
+            arena, nodes * sizeof(size_t), sizeof(size_t));
+        outline_desc = (size_t *)qw_arena_alloc(
+            arena, nodes * sizeof(size_t), sizeof(size_t));
+        if (outline_parent == NULL || outline_first == NULL ||
+            outline_last == NULL || outline_next == NULL ||
+            outline_prev == NULL || outline_desc == NULL) {
+            status = QW_STATUS_ERR_OUT_OF_MEMORY;
+            goto done;
+        }
+        memset(outline_parent, 0, nodes * sizeof(size_t));
+        memset(outline_first, 0, nodes * sizeof(size_t));
+        memset(outline_last, 0, nodes * sizeof(size_t));
+        memset(outline_next, 0, nodes * sizeof(size_t));
+        memset(outline_prev, 0, nodes * sizeof(size_t));
+        memset(outline_desc, 0, nodes * sizeof(size_t));
+        for (i = 1u; i <= outline_count; ++i) {
+            size_t j;
+            parent = 0u;
+            for (j = i - 1u; j > 0u; --j) {
+                if (writer->bookmarks[j - 1u].level <
+                    writer->bookmarks[i - 1u].level) {
+                    parent = j;
+                    break;
+                }
+            }
+            outline_parent[i] = parent;
+            if (outline_last[parent] != 0u) {
+                outline_next[outline_last[parent]] = i;
+                outline_prev[i] = outline_last[parent];
+            } else {
+                outline_first[parent] = i;
+            }
+            outline_last[parent] = i;
+        }
+        outline_desc[0] = outline_count;
+        for (i = 1u; i <= outline_count; ++i) {
+            parent = outline_parent[i];
+            while (parent != 0u) {
+                outline_desc[parent]++;
+                parent = outline_parent[parent];
+            }
+        }
+        offsets[outline_root] = out.size;
+        qw_pdfw_printf(&out, "%lu 0 obj\n<< /Type /Outlines",
+                       (unsigned long)outline_root);
+        if (outline_first[0] != 0u) {
+            qw_pdfw_printf(&out,
+                           " /First %lu 0 R /Last %lu 0 R /Count %lu",
+                           (unsigned long)(outline_root + outline_first[0]),
+                           (unsigned long)(outline_root + outline_last[0]),
+                           (unsigned long)outline_count);
+        }
+        qw_pdfw_puts(&out, " >>\nendobj\n");
+        for (i = 1u; i <= outline_count; ++i) {
+            size_t page = writer->bookmarks[i - 1u].page_index;
+            number = outline_root + i;
+            offsets[number] = out.size;
+            qw_pdfw_printf(&out, "%lu 0 obj\n<< /Title ", (unsigned long)number);
+            if (qw_pdfw_bookmark_title(
+                    &out, writer->bookmarks[i - 1u].title) != QW_STATUS_OK) {
+                status = QW_STATUS_ERR_OUT_OF_MEMORY;
+                goto done;
+            }
+            parent = outline_parent[i];
+            qw_pdfw_printf(&out, " /Parent %lu 0 R",
+                           (unsigned long)(parent == 0u ? outline_root
+                                                        : outline_root + parent));
+            if (outline_prev[i] != 0u) {
+                qw_pdfw_printf(&out, " /Prev %lu 0 R",
+                               (unsigned long)(outline_root + outline_prev[i]));
+            }
+            if (outline_next[i] != 0u) {
+                qw_pdfw_printf(&out, " /Next %lu 0 R",
+                               (unsigned long)(outline_root + outline_next[i]));
+            }
+            if (outline_first[i] != 0u) {
+                qw_pdfw_printf(&out,
+                               " /First %lu 0 R /Last %lu 0 R",
+                               (unsigned long)(outline_root + outline_first[i]),
+                               (unsigned long)(outline_root + outline_last[i]));
+            }
+            qw_pdfw_printf(&out, " /Count %lu",
+                           (unsigned long)outline_desc[i]);
+            if (page >= writer->page_count) page = 0u;
+            qw_pdfw_printf(&out, " /Dest [%lu 0 R /Fit] >>\nendobj\n",
+                           (unsigned long)(base + page));
+        }
+    }
     /* info */
     offsets[info_object] = out.size;
     qw_pdfw_printf(&out, "%lu 0 obj\n", (unsigned long)info_object);
@@ -830,8 +1282,22 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
 
     int pdfa = 0;
     int pdfa_part = 2;
+    int flow_columns = 0;
     (void)provider;
-    if (options != NULL && options->profile != NULL) {
+#ifdef QUIREWISE_PDF_USE_LAYOUT
+    flow_columns = options != NULL && options->profile != NULL &&
+                   strcmp(options->profile, "pdf/flow-2col") == 0;
+    if (flow_columns && (flow == NULL ||
+                         (options->view >= 0 && options->view != QW_VIEW_FLOW))) {
+        if (report != NULL) {
+            qw_report_add_error(report, QW_STATUS_ERR_UNSUPPORTED,
+                                "pdf/flow_required",
+                                "Two-column output requires a Flow document");
+        }
+        return QW_STATUS_ERR_UNSUPPORTED;
+    }
+#endif
+    if (options != NULL && options->profile != NULL && !flow_columns) {
         if (strcmp(options->profile, "pdf/a-1b") != 0 &&
             strcmp(options->profile, "pdf/a-2b") != 0 &&
             strcmp(options->profile, "pdf/a-3b") != 0) {
@@ -839,8 +1305,7 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
                 qw_report_add_error(
                     report, QW_STATUS_ERR_UNSUPPORTED,
                     "pdf/profile_unsupported",
-                    "only PDF/A-1b, PDF/A-2b and PDF/A-3b output are "
-                    "implemented");
+                    "This PDF output profile is not supported by this build");
             }
             return QW_STATUS_ERR_UNSUPPORTED;
         }
@@ -849,7 +1314,7 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
                     : strcmp(options->profile, "pdf/a-2b") == 0 ? 2
                                                                 : 1;
     }
-    if (document != NULL && sink != NULL &&
+    if (!flow_columns && document != NULL && sink != NULL &&
         (options == NULL || options->view < 0 ||
          options->view == QW_VIEW_FIXED)) {
         const uint8_t *raw = NULL;
@@ -892,11 +1357,22 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
     writer.arena = arena;
     writer.report = report;
     writer.pdfa = pdfa;
+    writer.flow_columns = flow_columns;
     embedded_font = qw_pdfw_load_embedded_font();
     qw_pdfw_embedded_font = embedded_font;
     cjk_font = qw_pdfw_load_cjk_font();
     qw_pdfw_cjk_font = cjk_font;
     qw_pdfw_cjk_subset = NULL;
+#ifdef QUIREWISE_PDF_USE_UNICODE_NORMALIZATION
+    {
+        QwFlowView *normalized = qw_pdfw_normalize_flow(arena, flow);
+        if (normalized == NULL) {
+            status = QW_STATUS_ERR_OUT_OF_MEMORY;
+            goto done;
+        }
+        flow = normalized;
+    }
+#endif
     if (cjk_font != NULL) {
         qw_pdfw_collect_cjk_flow(flow, &cjk_glyphs);
         {
@@ -924,13 +1400,11 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
         if (glyphs.count == 0u) {
             qw_pdf_font_free(embedded_font);
             embedded_font = NULL;
-        } else if (qw_pdf_font_subset(embedded_font, glyphs.gids,
-                                      glyphs.codepoints, glyphs.count,
-                                      &font_subset)) {
-            have_subset = 1;
         }
     }
-    qw_pdfw_glyphs_free(&glyphs);
+#ifdef QW_PDFW_FORWARD_SHAPING
+    writer.flow_glyphs = &glyphs;
+#endif
     qw_pdfw_embedded_font = embedded_font;
     if (pdfa && qw_pdfw_flow_has_cjk(flow) &&
         (cjk_font == NULL || cjk_glyphs.count == 0u)) {
@@ -956,7 +1430,23 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
             size_t block_index;
             for (block_index = 0; block_index < section->block_count;
                  block_index++) {
-                if (qw_pdfw_block(&writer, &section->blocks[block_index], &y) !=
+#ifdef QUIREWISE_PDF_USE_LAYOUT
+                if (flow_columns &&
+                    section->blocks[block_index].kind == QW_BLOCK_PARAGRAPH) {
+                    size_t first = block_index;
+                    while (block_index + 1u < section->block_count &&
+                           section->blocks[block_index + 1u].kind ==
+                               QW_BLOCK_PARAGRAPH) {
+                        ++block_index;
+                    }
+                    status = qw_pdfw_columns(&writer, section->blocks + first,
+                                              block_index - first + 1u, &y);
+                    if (status != QW_STATUS_OK) goto done;
+                    continue;
+                }
+#endif
+                if (qw_pdfw_block(&writer, section->blocks,
+                                  section->block_count, block_index, &y) !=
                     QW_STATUS_OK) {
                     status = QW_STATUS_ERR_OUT_OF_MEMORY;
                     goto done;
@@ -964,6 +1454,11 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
             }
         }
     }
+    /* Include glyphs selected during shaping in the embedded subset. */
+    if (embedded_font && qw_pdf_font_subset(embedded_font, glyphs.gids,
+                                             glyphs.codepoints, glyphs.count,
+                                             &font_subset))
+        have_subset = 1;
     status = qw_pdfw_document_write(
         &writer, document, embedded_font, cjk_font, have_subset, &font_subset,
         have_cjk_subset, &cjk_subset, &cjk_glyphs, pdfa, pdfa_part, sink);
@@ -982,6 +1477,7 @@ done:
     qw_pdf_font_free(cjk_font);
     qw_pdfw_embedded_font = NULL;
     qw_pdfw_cjk_font = NULL;
+    qw_pdfw_glyphs_free(&glyphs);
     qw_pdfw_glyphs_free(&cjk_glyphs);
     qw_arena_destroy(arena);
     return status;

@@ -5,6 +5,258 @@
 
 #include "pdf_geometry.h"
 
+#include <string.h>
+
+#ifdef QUIREWISE_PDF_USE_GEOMETRY
+
+#include "quirewise/geometry/geometry.h"
+
+static int geo_adapter_fail(QwError *error) {
+    if (error != NULL) {
+        qw_error_set(error, QW_STATUS_ERR_INVALID_ARGUMENT,
+                     QW_PDF_GEOMETRY_ERROR_INVALID_ARGUMENT,
+                     "invalid display mapping arguments");
+    }
+    return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
+}
+
+static int geo_adapter_status(QwgStatus status) {
+    return status == QWG_OK ? QW_STATUS_OK : (int)QW_STATUS_ERR_INVALID_ARGUMENT;
+}
+
+static QwgRect geo_adapter_rect(QwPdfLayoutRect rect) {
+    QwgRect out;
+    out.x0 = rect.x0;
+    out.y0 = rect.y0;
+    out.x1 = rect.x1;
+    out.y1 = rect.y1;
+    return out;
+}
+
+static QwPdfLayoutRect geo_adapter_pdf_rect(QwgRect rect) {
+    QwPdfLayoutRect out;
+    out.x0 = rect.x0;
+    out.y0 = rect.y0;
+    out.x1 = rect.x1;
+    out.y1 = rect.y1;
+    return out;
+}
+
+static QwgDisplayMapping geo_adapter_to_wg(const QwPdfDisplayMapping *m) {
+    QwgDisplayMapping out;
+    out.crop_box = geo_adapter_rect(m->crop_box);
+    out.rotation = m->rotation;
+    out.user_unit = m->user_unit;
+    out.page_width = m->page_width;
+    out.page_height = m->page_height;
+    out.viewport = geo_adapter_rect(m->viewport);
+    out.scale = m->scale;
+    out.mirror_x = m->mirror_x;
+    out.mirror_y = m->mirror_y;
+    out.width = m->width;
+    out.height = m->height;
+    return out;
+}
+
+static void geo_adapter_to_pdf(const QwgDisplayMapping *in,
+                               QwPdfDisplayMapping *out) {
+    memset(out, 0, sizeof(*out));
+    out->struct_size = sizeof(*out);
+    out->crop_box = geo_adapter_pdf_rect(in->crop_box);
+    out->rotation = in->rotation;
+    out->user_unit = in->user_unit;
+    out->page_width = in->page_width;
+    out->page_height = in->page_height;
+    out->viewport = geo_adapter_pdf_rect(in->viewport);
+    out->scale = in->scale;
+    out->mirror_x = in->mirror_x;
+    out->mirror_y = in->mirror_y;
+    out->width = in->width;
+    out->height = in->height;
+}
+
+static QwgPageInfo geo_adapter_page(const QwPdfLayoutPageInfo *page) {
+    QwgPageInfo info;
+    info.crop_box = geo_adapter_rect(page->crop_box);
+    info.rotation = page->rotation;
+    info.user_unit = page->user_unit;
+    return info;
+}
+
+static QwPdfLayoutMatrix geo_adapter_matrix(QwgMatrix matrix) {
+    QwPdfLayoutMatrix out;
+    out.a = matrix.a;
+    out.b = matrix.b;
+    out.c = matrix.c;
+    out.d = matrix.d;
+    out.e = matrix.e;
+    out.f = matrix.f;
+    return out;
+}
+
+int qw_pdf_display_mapping_init(const QwPdfLayoutPageInfo *page_info,
+                                const QwPdfLayoutRect *viewport, double scale,
+                                int mirror_x, int mirror_y,
+                                QwPdfDisplayMapping *out, QwError *error) {
+    QwgPageInfo info;
+    QwgRect wg_viewport;
+    QwgRect *viewport_ptr = NULL;
+    QwgDisplayMapping mapping;
+    QwgStatus status;
+    if (out == NULL || page_info == NULL) {
+        return geo_adapter_fail(error);
+    }
+    info = geo_adapter_page(page_info);
+    if (viewport != NULL) {
+        wg_viewport = geo_adapter_rect(*viewport);
+        viewport_ptr = &wg_viewport;
+    }
+    status = qwg_display_mapping_init(&info, viewport_ptr, scale, mirror_x,
+                                      mirror_y, &mapping);
+    if (status != QWG_OK) {
+        return geo_adapter_fail(error);
+    }
+    geo_adapter_to_pdf(&mapping, out);
+    return QW_STATUS_OK;
+}
+
+int qw_pdf_display_mapping_user_to_display(const QwPdfDisplayMapping *m,
+                                           double ux, double uy, double *dx,
+                                           double *dy) {
+    QwgDisplayMapping wg;
+    if (m == NULL) {
+        return QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    wg = geo_adapter_to_wg(m);
+    return geo_adapter_status(
+        qwg_display_mapping_user_to_display(&wg, ux, uy, dx, dy));
+}
+
+int qw_pdf_display_mapping_display_to_user(const QwPdfDisplayMapping *m,
+                                           double dx, double dy, double *ux,
+                                           double *uy) {
+    QwgDisplayMapping wg;
+    if (m == NULL) {
+        return QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    wg = geo_adapter_to_wg(m);
+    return geo_adapter_status(
+        qwg_display_mapping_display_to_user(&wg, dx, dy, ux, uy));
+}
+
+int qw_pdf_display_mapping_user_to_device(const QwPdfDisplayMapping *m,
+                                          double ux, double uy, double *px,
+                                          double *py) {
+    QwgDisplayMapping wg;
+    if (m == NULL) {
+        return QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    wg = geo_adapter_to_wg(m);
+    return geo_adapter_status(
+        qwg_display_mapping_user_to_device(&wg, ux, uy, px, py));
+}
+
+int qw_pdf_display_mapping_device_to_user(const QwPdfDisplayMapping *m,
+                                          double px, double py, double *ux,
+                                          double *uy) {
+    QwgDisplayMapping wg;
+    if (m == NULL) {
+        return QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    wg = geo_adapter_to_wg(m);
+    return geo_adapter_status(
+        qwg_display_mapping_device_to_user(&wg, px, py, ux, uy));
+}
+
+int qw_pdf_display_mapping_device_center_to_user(const QwPdfDisplayMapping *m,
+                                                 int px, int py, double *ux,
+                                                 double *uy) {
+    QwgDisplayMapping wg;
+    if (m == NULL) {
+        return QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    wg = geo_adapter_to_wg(m);
+    return geo_adapter_status(
+        qwg_display_mapping_device_center_to_user(&wg, px, py, ux, uy));
+}
+
+QwPdfLayoutMatrix qw_pdf_display_mapping_user_to_display_matrix(
+    const QwPdfDisplayMapping *m) {
+    QwgDisplayMapping wg;
+    if (m == NULL) {
+        return geo_adapter_matrix(qwg_display_mapping_user_to_display_matrix(NULL));
+    }
+    wg = geo_adapter_to_wg(m);
+    return geo_adapter_matrix(qwg_display_mapping_user_to_display_matrix(&wg));
+}
+
+QwPdfLayoutMatrix qw_pdf_display_mapping_display_to_user_matrix(
+    const QwPdfDisplayMapping *m) {
+    QwgDisplayMapping wg;
+    if (m == NULL) {
+        return geo_adapter_matrix(qwg_display_mapping_display_to_user_matrix(NULL));
+    }
+    wg = geo_adapter_to_wg(m);
+    return geo_adapter_matrix(qwg_display_mapping_display_to_user_matrix(&wg));
+}
+
+QwPdfLayoutMatrix qw_pdf_display_mapping_user_to_device_matrix(
+    const QwPdfDisplayMapping *m) {
+    QwgDisplayMapping wg;
+    if (m == NULL) {
+        return geo_adapter_matrix(qwg_display_mapping_user_to_device_matrix(NULL));
+    }
+    wg = geo_adapter_to_wg(m);
+    return geo_adapter_matrix(qwg_display_mapping_user_to_device_matrix(&wg));
+}
+
+QwPdfLayoutMatrix qw_pdf_display_mapping_device_to_user_matrix(
+    const QwPdfDisplayMapping *m) {
+    QwgDisplayMapping wg;
+    if (m == NULL) {
+        return geo_adapter_matrix(qwg_display_mapping_device_to_user_matrix(NULL));
+    }
+    wg = geo_adapter_to_wg(m);
+    return geo_adapter_matrix(qwg_display_mapping_device_to_user_matrix(&wg));
+}
+
+int qw_pdf_display_mapping_tile(const QwPdfDisplayMapping *m, int x0, int y0,
+                                int x1, int y1, QwPdfDisplayMapping *out) {
+    QwgDisplayMapping wg;
+    QwgDisplayMapping tile;
+    if (m == NULL || out == NULL) {
+        return QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    wg = geo_adapter_to_wg(m);
+    if (qwg_display_mapping_tile(&wg, x0, y0, x1, y1, &tile) != QWG_OK) {
+        return QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    geo_adapter_to_pdf(&tile, out);
+    return QW_STATUS_OK;
+}
+
+int qw_pdf_display_mapping_user_in_page(const QwPdfDisplayMapping *m,
+                                        double ux, double uy) {
+    QwgDisplayMapping wg;
+    if (m == NULL) {
+        return 0;
+    }
+    wg = geo_adapter_to_wg(m);
+    return qwg_display_mapping_user_in_page(&wg, ux, uy);
+}
+
+int qw_pdf_display_mapping_device_in_bounds(const QwPdfDisplayMapping *m,
+                                            double px, double py) {
+    QwgDisplayMapping wg;
+    if (m == NULL) {
+        return 0;
+    }
+    wg = geo_adapter_to_wg(m);
+    return qwg_display_mapping_device_in_bounds(&wg, px, py);
+}
+
+#else
+
 #include <limits.h>
 #include <math.h>
 #include <string.h>
@@ -408,3 +660,5 @@ int qw_pdf_display_mapping_device_in_bounds(const QwPdfDisplayMapping *m,
     return px >= 0.0 && px <= (double)m->width && py >= 0.0 &&
            py <= (double)m->height;
 }
+
+#endif /* QUIREWISE_PDF_USE_GEOMETRY */

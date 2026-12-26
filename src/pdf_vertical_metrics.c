@@ -241,6 +241,29 @@ void qw_pdf_vertical_metric_lookup(const QwPdfVerticalMetrics *metrics,
                                    uint32_t cid, uint32_t code,
                                    double width_1000,
                                    QwPdfVerticalGlyphMetric *out) {
+#ifdef QUIREWISE_PDF_USE_LAYOUT
+    QwLayoutVerticalMetrics converted;
+    QwLayoutVerticalMetric resolved;
+    if (out == NULL) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    if (metrics == NULL) {
+        qwl_vertical_resolve(NULL, cid, code, width_1000, &resolved);
+    } else {
+        converted.is_composite = metrics->is_type0;
+        converted.dw2_v1y = metrics->dw2_v1y;
+        converted.dw2_w1y = metrics->dw2_w1y;
+        converted.entries = metrics->w2_entries;
+        converted.entry_count = metrics->w2_count;
+        qwl_vertical_resolve(&converted, cid, code, width_1000, &resolved);
+    }
+    out->w1y = resolved.w1y;
+    out->v1x = resolved.v1x;
+    out->v1y = resolved.v1y;
+    out->v1x_from_width = resolved.v1x_from_width;
+    out->source = (QwPdfVerticalMetricSource)resolved.source;
+#else
     uint32_t key;
     size_t index;
 
@@ -275,10 +298,14 @@ void qw_pdf_vertical_metric_lookup(const QwPdfVerticalMetrics *metrics,
             return;
         }
     }
+#endif
 }
 
 const char *qw_pdf_vertical_metric_source_name(
     QwPdfVerticalMetricSource source) {
+#ifdef QUIREWISE_PDF_USE_LAYOUT
+    return qwl_vertical_source_name((QwLayoutVerticalSource)source);
+#else
     switch (source) {
     case QW_PDF_VERTICAL_METRIC_W2_ARRAY:
         return "w2_array";
@@ -288,4 +315,5 @@ const char *qw_pdf_vertical_metric_source_name(
     default:
         return "none";
     }
+#endif
 }

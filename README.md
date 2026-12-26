@@ -111,6 +111,13 @@ viewer preference, not a permission bit.
   (the CLI exits 3 and leaves no output artifact). The default no-profile
   passthrough remains byte-identical. Use `--view flow` to let the Flow layout
   generate a real archive profile.
+- **Bookmarks**: Flow heading blocks (levels 1–6) are emitted as nested
+  `/Outlines` items rooted in the catalog, with `/Title`, `/Parent`,
+  `/First`/`/Last`, `/Prev`/`/Next`, positive descendant `/Count`, and
+  `/Dest [page /Fit]` destinations. ASCII titles use escaped PDF literal
+  strings; titles containing non-ASCII UTF-8 are encoded as UTF-16BE hex
+  strings with a BOM (`<FEFF...>`). Up to 4096 headings are recorded; the
+  positioned PDF dialect has no Flow headings and therefore no outlines.
 - **Images**: JPEG is embedded as `/DCTDecode` (DeviceGray/DeviceRGB, and
   four-component CMYK as `/DeviceCMYK` with the Adobe `/Decode` inversion); PNG is
   decoded with core DEFLATE (gray/RGB/palette/RGBA at 8 or 16 bits, alpha
@@ -120,6 +127,18 @@ viewer preference, not a permission bit.
   gray+alpha PNGs are composited (16-bit inputs stay 16-bit and lossless);
   Adam7 interlaced PNGs are de-interlaced before embedding (including
   1/2/4-bit packed samples).
+  Uncompressed BI_RGB BMP images at 1/4/8/24/32 bits (bottom-up or top-down,
+  with 4-byte-padded rows) are converted to raw `/DeviceRGB` samples;
+  1/4/8-bit palettes expand BGR0 entries, and 32-bit samples with any nonzero
+  alpha are composited over white while an all-zero alpha plane is treated as
+  opaque BGR. 8-bit BI_RLE8 and 4-bit BI_RLE4 BMP streams (encoded/absolute
+  runs, nibble-packed RLE4, EOL, delta and end-of-bitmap commands;
+  16-million-pixel cap, bottom-up only) are expanded through their BGR0
+  palette. BI_BITFIELDS 16/32-bit images with non-overlapping RGB masks
+  (masks after a 40-byte DIB or in a V2+ header) scale each masked channel
+  to 8-bit DeviceRGB in bottom-up or top-down rows; an alpha bitfield mask
+  is rejected. Other
+  encodings use the placeholder path with `pdf/image_not_embedded`.
   A bilevel PNG (every sample 0 or 255) is encoded both as ITU-T T.6
   `/CCITTFaxDecode` and as a JBIG2 generic-region stream, and the smaller one
   is written (`/BlackIs1 true` for both); that turns a scan from 24 bits/pixel
@@ -477,6 +496,132 @@ self-authored M3 fixture and the D2/D3 helper checks; it does not edit or claim
 W3C/RFC documents.
 
 
+## Optional on-demand page project (`Quirewise::PdfPaged`)
+
+`QUIREWISE_PDF_BUILD_PAGED` (default **OFF**) adds the on-demand page
+project. It compiles `src/pdf_paged.c` into `quirewise_pdf`, installs
+`include/quirewise/pdf/pdf_paged.h` and exports the `Quirewise::PdfPaged`
+interface target linking `Quirewise::Pdf` and `Quirewise::Ir`. With the option
+off, the default public headers, exports and ABI are unchanged. Turning it on
+adds eighteen `qw_pdf_paged_*` symbols shared through the same map/def
+mechanism as `PdfIr` and `PdfEdit`. The optional target requires the installed
+`QuirewiseIr` package (or `QUIREWISE_IR_SOURCE_DIR`); IR has no dependency on
+PDF. The optional paged ABI is now **3**.
+
+The package is a QWP 1.0 container whose independently checksummed page
+payloads use schema **`QPDFPG02` 2.0**, documented byte-for-byte in
+`pdf_paged.h`. A 112-byte header stores page index, geometry, rotation, and
+total/text/image run counts. Runs preserve legacy extraction order: text runs
+have a 56-byte prefix plus optional font name and UTF-8 text; image runs have a
+72-byte prefix plus optional image name and media type, and reference a QWP
+resource id. Encoded image payloads (PNG/JPEG/JP2 and other extractor-emitted
+formats) are opaque bytes stored as QWP resource type 2. `qw_pdf_paged_build()`
+calls QWP's add-resource operation for every image placement, so identical
+`(type, bytes)` payloads are stored once across all placements/pages while
+geometry and order remain per run. The legacy `QPDFPG01` 1.0 text-only pages
+remain readable; new builds emit 2.0.
+
+An image run for which the legacy extractor produced no media type or bytes
+cannot be represented. Instead of dropping it or exposing a partial page,
+`qw_pdf_paged_build()` writes one whole-page fallback marker (zero runs, flag
+bit 1, UTF-8 reason), records one `pdf/paged_page_fallback` warning with the
+page location, and increments `fallback_pages`. Reading it returns an empty
+snapshot with `is_fallback` set and a non-NULL
+`qw_pdf_paged_page_fallback_reason()`; callers must route that whole page to
+their existing PDF path. The legacy extractor already turns vector/shading/
+pattern paint into raster image runs and includes image/glyph-image resources;
+this is still positioned-content fidelity, not a native content-stream or
+font-embedding replacement. Annotations, optional content, structure and
+native vector reconstruction remain outside this project.
+
+ABI 3 adds an optional **captured full-page raster**, still on the same
+`QPDFPG02` page payload. A caller that already has a trusted rasterizer (for
+example the PDF SDK, which this library does not depend on) can pass a
+top-down RGBA8 surface, its pixel dimensions, finite positive pixels-per-point
+scale and purpose (unspecified/view/print) to `qw_pdf_paged_attach_render()`.
+It is stored as QWP resource type 3 with a 40-byte `QPDFRD01` header plus raw
+pixels, and becomes an extra dependency of that page (even a fallback page).
+The page is replaced COW, positioned runs/schema are unchanged, and identical
+captures deduplicate. `read_page()` loads/copies that resource through the
+bounded resource cache; `qw_pdf_paged_page_render()` returns it without
+requiring PDF/SDK decode. Captures are optional: ABI 2 packages/pages without
+one read exactly as before. This is an opaque captured render payload, not a
+font/vector re-rasterization from positioned text; without an attached capture
+the library does not promise pixel render. The default capture budget is
+256 MiB per surface.
+
+```c
+#include "quirewise/pdf/pdf_paged.h"
+
+QwBuffer project;
+QwReport *report = qw_report_create();
+QwStatus status = qw_pdf_paged_build(pdf_bytes, pdf_size, NULL,
+                                     &project, NULL, report);
+if (status == QW_STATUS_OK) {
+    QwPdfPagedPackage *package = NULL;
+    QwPdfPagedOpenOptions options = QW_PDF_PAGED_OPEN_OPTIONS_INIT;
+    options.on_page_decoded = on_decoded;      /* optional observer */
+    options.decode_user_data = &decode_log;
+    if (qw_pdf_paged_open_file("rfc2616.qwp", &options, &package, report) ==
+        QW_STATUS_OK) {
+        uint32_t pages = qw_pdf_paged_page_count(package); /* no page decode */
+        QwPdfPagedPage *page = NULL;
+        if (qw_pdf_paged_read_page(package, 0, &page, report) == QW_STATUS_OK) {
+            QwPdfPagedPageInfo info;
+            const QwPdfPagedRunRef *order;
+            size_t order_count = 0;
+            qw_pdf_paged_page_info(page, &info);
+            order = qw_pdf_paged_page_order(page, &order_count);
+            /* order item -> page_run(text) or page_image(image) */
+            if (info.image_run_count > 0) {
+                status = qw_pdf_paged_replace_image(
+                    package, 0, 0, "image/png", new_png, new_png_size, report);
+            }
+            /* ABI 3, optional: attach/supply exact RGBA capture from a rasterizer. */
+            if (status == QW_STATUS_OK && have_capture) {
+                status = qw_pdf_paged_attach_render(
+                    package, 0, width, height, rgba_pixels, rgba_bytes, scale,
+                    QW_PDF_PAGED_RENDER_PURPOSE_VIEW, report);
+            }
+            qw_pdf_paged_page_destroy(page); /* old snapshot never changes */
+        }
+        if (status == QW_STATUS_OK &&
+            qw_pdf_paged_save(package, &saved_project, report) == QW_STATUS_OK) {
+            /* saved_project is deterministic; qw_buffer_free when done */
+        }
+        qw_pdf_paged_close(package);
+    }
+    qw_buffer_free(&project);
+}
+qw_report_destroy(report);
+```
+
+`open_memory()` borrows caller bytes until close; `open_file()` owns its
+handle. Open reads only header+index; `page_count()` is pure metadata.
+`read_page()` loads/checksums only that page, copies its referenced resource
+bytes through QWP's bounded resource cache, builds the text/image run order,
+and invokes the callback only after full validation. Page snapshots own all
+runs/strings/image bytes and survive later reads, edits, failures and package
+close until `page_destroy()`.
+
+`replace_image()` adds/deduplicates one encoded resource in the QWP document
+and replaces only the selected page with revision+1 and updated dependencies;
+QWP invalidates only that page. Other pages keep original bytes/revision.
+`save()` copies clean pages raw from the reader and re-encodes only dirty
+pages; repeated saves are byte-identical. Old snapshots never change. The QWP
+defaults are 8 MiB/64 entries per page/resource cache. `max_page_bytes` is
+checked against index metadata before payload read; budget, out-of-range,
+corrupt payload/resource and truncated package errors remain explicit. The
+package is single-threaded; independent packages are independent.
+
+`tests/pdf_paged_test.c` covers page locality/failure isolation, claim order and
+image resources, RFC 2616 all 114 pages (109,421 text runs + 115 image runs;
+two unique payloads, 113 duplicate additions, exact run/byte comparison to
+legacy), whole-page fallback warning/marker, shared-image COW
+edit, revision/cache isolation, deterministic save, old snapshot lifetime and
+reopen of untouched pages.
+
+
 ## Composition: merge and split
 
 Object-level composition copies page dictionaries, content streams, resources,
@@ -502,8 +647,15 @@ qw_pdf_split("in.pdf", 2, 4, &options, sink, report);   /* 1-based, inclusive */
   remapped, and references to pages outside the selection become `null`.
 - Encrypted sources are rejected with `SECURITY`
   (`pdf/compose_encrypted`): decrypt first, then compose.
-- Outlines, form fields and tagged structure are not copied; the report carries
-  `pdf/compose_structure_dropped` once.
+- Merge/split preserve the first source's root `/Outlines` object (including
+  nested bookmark items and actions) when every page of that source is in the
+  selection, with destination page references remapped. A catalog `/Dests`
+  dictionary (indirect or inline) or an indirect/inline `/Names /Dests`
+  dictionary tree is copied with page destinations remapped when those
+  outlines are retained; other sources'
+  outlines, outlines from partially selected first sources, form fields and
+  tagged structure are not copied and report `pdf/compose_structure_dropped`
+  once.
 - Output is deterministic: no timestamp, random value or file id is written.
 - `merge` and `split` write `-o -` to stdout when no output is given.
 
@@ -525,10 +677,19 @@ qw_pdf_split("in.pdf", 2, 4, &options, sink, report);   /* 1-based, inclusive */
 - JBIG2 bits are rendered with 1 = black regardless of `/BlackIs1`, matching
   Ghostscript, MuPDF, PDFBox and PDF.js (all of which ignore the flag for
   `JBIG2Decode`); this is covered by a PDF-level polarity regression test.
-- Flate-compressed raw image XObjects are placeholders; only DCT/JPX/CCITT
-  payloads are preserved and only JPEG/PNG can be embedded.
-- Merge/split are page-level: outlines, forms and tagged structure are
-  dropped, and encrypted sources must be decrypted first.
+- Raw image samples (DeviceGray/RGB/CMYK, Indexed, Lab/CalRGB/CalGray, with
+  /Mask or /SMask) are decoded and wrapped as PNG image blocks, including
+  FlateDecode streams with PNG predictors (10–15) and TIFF predictor 2 for
+  1/2/4/8/16-bit samples; other predictor modes remain unsupported.
+  DCT/JPX/CCITT/JBIG2 payloads are preserved/extracted as documented, and
+  JPEG, PNG, uncompressed 1/4/8/24/32-bit BI_RGB BMP, 8-bit BI_RLE8 /
+  4-bit BI_RLE4 BMP and RGB-masked 16/32-bit BI_BITFIELDS BMP can be
+  embedded (alpha bitfield masks/OS-2 DIB remain unsupported).
+- Merge/split are page-level: the first source's outlines are retained only
+  when all of its pages are selected (page destinations remapped, together
+  with a `/Dests` dictionary or `/Names /Dests` destination tree whether
+  indirect or inline); forms and tagged structure are always dropped,
+  encrypted sources must be decrypted first.
 - CID font `/W` widths are approximated for text-box sizing; complex vertical
   writing and non-BMP CJK fall back to U+FFFD in the UCS-2 fallback path.
 - Public-key (certificate) encryption is not supported; only the Standard
@@ -604,6 +765,47 @@ historical `qw_pdf_font_renderer_create()` remains a deterministic wrapper.
 Diagnostics and their strings are malloc-owned and released with
 `qw_pdf_font_renderer_diagnostics_free()`.
 
+## Optional Unicode NFC normalization
+
+`QUIREWISE_PDF_USE_UNICODE_NORMALIZATION` (default `OFF`) links the standalone
+`Quirewise::Unicode` package and writes generated Flow prose, table-cell text,
+figure alternative text and captions, and `/Info` plus XMP `title`/`author`/
+`subject` metadata in Unicode NFC. Composed and canonically decomposed inputs
+then produce byte-identical PDFs. Code blocks, links, list markers, images and
+the raw/Fixed byte-exact pass-through path stay unchanged; invalid UTF-8 or
+a failed per-string allocation retains the original bytes. The option adds no
+public symbols and leaves the default build unchanged. Configuration and
+install details are in [docs/usage.md](docs/usage.md), section 7.
+
+## Optional UAX #14 line break opportunities
+
+`QUIREWISE_PDF_USE_UAX14_LINE_BREAK` (default `OFF`; requires
+`QUIREWISE_PDF_USE_LAYOUT=ON` and `QUIREWISE_PDF_USE_UNICODE=ON`) makes the
+Flow paragraph composer split each space-free prose run at the default
+Unicode 18.0.0 UAX #14 opportunities from `qwu_line_break_offsets` (in the
+standalone `Quirewise::Unicode` package). The measured pieces become a
+`QWL_WRAP_WORD` followed by `QWL_WRAP_CONTINUATION` items from
+`Quirewise::Layout`, so they stay adjacent without space-width gaps but may
+wrap between any two opportunities. This enables hyphenated compounds and
+CJK text to break inside a previously indivisible word (ASCII spaces keep
+their existing explicit SPACE items) while the same strict fit rule,
+line height, pagination and text emission stay unchanged. ASCII spaces and
+hard newlines keep their existing explicit SPACE/HARD_BREAK item handling;
+the splitter covers the paragraph loop used by Flow headings, paragraphs,
+quotes, list bodies, captions and footnotes, the plain table-cell wrap path,
+and the unsupported-image placeholder alt-text wrap; code blocks remain
+unchanged. Invalid UTF-8 or an OOM while allocating temporary
+arrays/items falls back or fails as documented; temporary arrays are freed
+after each run. Pure ASCII alphanumeric runs use the legacy single-word fast
+path because the default rules forbid internal breaks there (LB23/LB25/LB28);
+short runs use fixed 64-element stack scratch for scalars/offsets and only
+longer runs allocate temporary arrays. The default build and the
+Layout-on/non-UAX14 output are
+unchanged, no public symbols are added, and the installed package declares
+both `find_dependency(QuirewiseUnicode CONFIG)` and
+`find_dependency(QuirewiseLayout CONFIG)`. See
+[docs/usage.md](docs/usage.md), section 8.
+
 ## Shared library and exports
 
 `QUIREWISE_BUILD_SHARED=ON` builds `quirewise_pdf` as a shared library. Its
@@ -612,8 +814,9 @@ public headers (`cmake/quirewise_pdf.def`, `cmake/quirewise_pdf.map`): 142
 public `qw_pdf_*` symbols are exported, while internal prefixes such as
 `t13_*` and `qwpl_*` are hidden. With `QUIREWISE_PDF_BUILD_EDIT=ON` the shared
 library exports 172 `qw_pdf_*` symbols (142 default + 30 edit, including the
-D3B project save/open APIs); internal edit helpers such as the commit writer
-remain hidden. The package version is 0.18.0.
+D3B project save/open APIs); `QUIREWISE_PDF_BUILD_PAGED=ON` adds eighteen
+`qw_pdf_paged_*` symbols. Internal edit and paged helpers remain hidden. The
+package version is 0.19.0.
 
 ## Tests
 
@@ -656,6 +859,12 @@ remain hidden. The package version is 0.18.0.
   clearing, bounded/lowered history and dropped-state retention, deterministic
   resave, self-contained blobs after source release, and malformed/truncated/
   tampered/oversized/limit/NULL failure isolation.
+- `quirewise_pdf_paged` — optional QWP project build/open, no-decode metadata,
+  requested-page decode callback, legacy text/image/order/geometry equality on
+  RFC 2616 (114 pages, 115 image placements, two deduplicated payloads),
+  whole-page fallback reporting, shared-image COW edit/save/reopen, explicit
+  range/budget/corrupt/truncated failures, old snapshot survival, and ABI 3
+  captured RGBA render attach/dedup/COW/reopen on normal and fallback pages.
 - `quirewise_pdf_ccitt` — Group 4 fixture decoding, PNG payload equality and
   the CCITT image round trip.
 - `quirewise_pdf_jbig2` — JBIG2 image embedded in a PDF decoded back to PNG

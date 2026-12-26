@@ -2446,6 +2446,12 @@ static void test_project_operations_and_branch(void) {
               "%s: original state at revision %zu has expected history", label,
               target);
         if (target != 0u) {
+            /* The revision snapshots captured while applying the operations
+             * are replaced by the state captured through undo; release the
+             * earlier snapshot first (its layout snapshot owns buffers). */
+            if (snaps[target] != NULL) {
+                qw_pdf_edit_text_snapshot_release(snaps[target]);
+            }
             snaps[target] = snapshot_m2(edit, "ops-original-state");
         } else {
             QwPdfEditTextSnapshot *s0 = snapshot_m2(edit, "ops-original-rev0");
@@ -2459,6 +2465,13 @@ static void test_project_operations_and_branch(void) {
         check(capture_output(edit, &temp_out, "ops-original-undo-output"),
               "%s: capture original undo output rev %zu", label, target);
         if (target != 0u) {
+            /* Revision outputs captured while applying the operations are
+             * replaced by the bytes written after undo; free the earlier
+             * sink buffer instead of overwriting its only pointer. */
+            if (outs[target].buffer.data != NULL) {
+                qw_buffer_free(&outs[target].buffer);
+                memset(&outs[target], 0, sizeof(outs[target]));
+            }
             outs[target] = temp_out;
             memset(&temp_out, 0, sizeof(temp_out));
         } else {
