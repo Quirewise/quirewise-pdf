@@ -3,15 +3,17 @@
 #ifdef QUIREWISE_PDF_USE_LAYOUT
 static int qw_pdfw_join_line(const QwPdfWParagraphItem *items, size_t first, size_t end) {
     size_t i;
-    int arabic = 0, space = 0;
+    int arabic = 0;
     if (first == end || !items[first].text || !items[end - 1].text) return 0;
     for (i = first; i < end; ++i) {
         if (items[i].run != items[first].run || items[i].hyphen_if_broken) return 0;
-        if (items[i].is_space) space = 1;
-        else if (!items[i].text) return 0;
-        else if (qw_pdfw_has_arabic(items[i].text, items[i].length)) arabic = 1;
+        if (items[i].is_space) continue;
+        if (!items[i].text) return 0;
+        if (qw_pdfw_has_arabic(items[i].text, items[i].length)) arabic = 1;
     }
-    return arabic && space;
+    /* A UAX #14 opportunity inside a word creates a continuation.
+     * Only an actual line break should split its logical substitution. */
+    return arabic && end - first > 1;
 }
 
 static int qw_pdfw_joined_text(QwPdfWriter *writer, const QwPdfWParagraphItem *items,
