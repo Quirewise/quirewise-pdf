@@ -75,17 +75,23 @@ typedef struct QwPdfWriter {
     int warned_glyph;
     int flow_columns;
     int pdfa;
-#ifdef QW_PDFW_FORWARD_SHAPING
     struct QwPdfWGlyphs *flow_glyphs;
-    int shaped;
-#endif
+    struct QwPdfWGlyphs *arabic_glyphs;
+    int shaped, warned_positioning;
 } QwPdfWriter;
+
+typedef struct QwPdfWMapping {
+    size_t index, count;
+    const uint32_t *source;
+    struct QwPdfWMapping *next;
+} QwPdfWMapping;
 
 typedef struct QwPdfWGlyphs {
     uint16_t *gids;
     unsigned int *codepoints;
     size_t count;
     size_t capacity;
+    QwPdfWMapping *mappings;
 } QwPdfWGlyphs;
 
 extern const unsigned char qw_pdf_embedded_font_bytes[];
@@ -95,6 +101,7 @@ extern const unsigned long qw_pdf_cjk_font_size;
 extern const unsigned char qw_pdf_srgb_icc_bytes[];
 extern const unsigned long qw_pdf_srgb_icc_size;
 extern QwPdfFont *qw_pdfw_embedded_font;
+extern QwPdfFont *qw_pdfw_arabic_font;
 extern QwPdfFont *qw_pdfw_cjk_font;
 extern QwPdfFontSubset *qw_pdfw_cjk_subset;
 

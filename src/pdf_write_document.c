@@ -406,6 +406,8 @@ static int qw_pdfw_bookmark_title(QwBuffer *out, const char *text) {
     return qw_pdfw_puts(out, ">");
 }
 
+#include "pdf_write_cid.h"
+
 int qw_pdfw_document_write(QwPdfWriter *writer, const QwDocument *document,
                            QwPdfFont *embedded_font, QwPdfFont *cjk_font,
                            int have_subset,
@@ -461,9 +463,8 @@ int qw_pdfw_document_write(QwPdfWriter *writer, const QwDocument *document,
         (embedded_font != NULL || (cjk_font != NULL && cjk_glyphs->count > 0u))
             ? 18u
             : 9u;
-#ifdef QW_PDFW_FORWARD_SHAPING
     if (writer->shaped) font_object_count = 22u;
-#endif
+    if (writer->arabic_glyphs && writer->arabic_glyphs->count) font_object_count = 28u;
     for (i = 0; i < writer->page_count; i++) {
         annotation_count += writer->pages[i].link_count;
     }
@@ -549,12 +550,13 @@ int qw_pdfw_document_write(QwPdfWriter *writer, const QwDocument *document,
                            (unsigned long)(base + page_objects +
                                            content_objects + 9u));
         }
-#ifdef QW_PDFW_FORWARD_SHAPING
         if (writer->shaped)
             qw_pdfw_printf(&out, "/F10 %lu 0 R ",
                            (unsigned long)(base + page_objects +
                                            content_objects + 18u));
-#endif
+        if (font_object_count == 28u)
+            qw_pdfw_printf(&out, "/F11 %lu 0 R ",
+                           (unsigned long)(base + page_objects + content_objects + 22u));
         if (cjk_font != NULL && cjk_glyphs->count > 0u) {
             qw_pdfw_printf(&out, "/F9 %lu 0 R ",
                            (unsigned long)(base + page_objects +
@@ -602,7 +604,17 @@ int qw_pdfw_document_write(QwPdfWriter *writer, const QwDocument *document,
     for (i = 0; i < font_object_count; i++) {
         size_t font_number = base + page_objects + content_objects + i;
         offsets[font_number] = out.size;
-        if ((pdfa && i < 9u) ||
+        if (i >= 18u && (i >= 22u || writer->shaped)) {
+            int arabic = i >= 22u;
+            status = qw_pdfw_cid_object(&out, (unsigned long)font_number,
+                       i - (arabic ? 22u : 18u), arabic,
+                       arabic ? writer->arabic_glyphs : writer->flow_glyphs,
+                       arabic ? qw_pdfw_arabic_font : embedded_font,
+                       !arabic && have_subset ? font_subset : NULL);
+            if (status != QW_STATUS_OK) goto done;
+            continue;
+        }
+        if (i >= 18u || (pdfa && i < 9u) ||
             (i >= 9u && i <= 12u && embedded_font == NULL) ||
             (i >= 13u && i <= 17u &&
              (cjk_font == NULL || cjk_glyphs->count == 0u))) {
@@ -768,50 +780,6 @@ int qw_pdfw_document_write(QwPdfWriter *writer, const QwDocument *document,
             (void)qw_buffer_append(&out, cmap.data, cmap.size);
             qw_pdfw_puts(&out, "\nendstream\nendobj\n");
             qw_buffer_free(&cmap);
-#ifdef QW_PDFW_FORWARD_SHAPING
-        } else if (i == 18u) {
-            qw_pdfw_printf(&out,
-                           "%lu 0 obj\n<< /Type /Font /Subtype /Type0 "
-                           "/BaseFont /NotoSans /Encoding /Identity-H "
-                           "/DescendantFonts [%lu 0 R] /ToUnicode %lu 0 R "
-                           ">>\nendobj\n",
-                           (unsigned long)font_number,
-                           (unsigned long)(font_number + 1u),
-                           (unsigned long)(font_number + 3u));
-        } else if (i == 19u) {
-            const QwPdfWGlyphs *g = writer->flow_glyphs;
-            size_t k;
-            qw_pdfw_printf(&out,
-                           "%lu 0 obj\n<< /Type /Font /Subtype /CIDFontType2 "
-                           "/BaseFont /NotoSans /CIDSystemInfo "
-                           "<< /Registry (Adobe) /Ordering (Identity) "
-                           "/Supplement 0 >> /FontDescriptor %lu 0 R "
-                           "/CIDToGIDMap %lu 0 R /W [1 [",
-                           (unsigned long)font_number,
-                           (unsigned long)(font_number - 9u),
-                           (unsigned long)(font_number + 1u));
-            for (k = 0; k < g->count; ++k)
-                qw_pdfw_printf(&out, "%u ", (unsigned)qw_pdf_font_advance(
-                                                embedded_font, g->gids[k]));
-            qw_pdfw_puts(&out, "]] >>\nendobj\n");
-        } else if (i == 20u) {
-            const QwPdfWGlyphs *g = writer->flow_glyphs;
-            size_t k;
-            qw_pdfw_printf(&out, "%lu 0 obj\n<< /Length %lu >>\nstream\n",
-                           (unsigned long)font_number,
-                           (unsigned long)(2u * (g->count + 1u)));
-            for (k = 0; k <= g->count; ++k) {
-                uint16_t gid = k ? g->gids[k - 1u] : 0u;
-                if (have_subset) gid = font_subset->map[gid];
-                if (gid == 0xFFFFu ||
-                    qw_buffer_append_byte(&out, (uint8_t)(gid >> 8)) != QW_STATUS_OK ||
-                    qw_buffer_append_byte(&out, (uint8_t)gid) != QW_STATUS_OK) {
-                    status = QW_STATUS_ERR_OUT_OF_MEMORY;
-                    goto done;
-                }
-            }
-            qw_pdfw_puts(&out, "\nendstream\nendobj\n");
-#endif
         } else if (i == 13u) {
             qw_pdfw_printf(&out,
                            "%lu 0 obj\n<< /Type /Font /Subtype /Type0 "
@@ -894,32 +862,6 @@ int qw_pdfw_document_write(QwPdfWriter *writer, const QwDocument *document,
                          "/CMapType 2 def\n"
                          "1 begincodespacerange\n<0000> <FFFF>\n"
                          "endcodespacerange\n");
-#ifdef QW_PDFW_FORWARD_SHAPING
-            if (i == 21u) {
-                const QwPdfWGlyphs *g = writer->flow_glyphs;
-                size_t k;
-                for (k = 0; k < g->count; ++k) {
-                    uint32_t cp = g->codepoints[k];
-                    if ((k % 100u) == 0u) {
-                        size_t chunk = g->count - k;
-                        qw_pdfw_printf(&cmap, "%u beginbfchar\n",
-                                       (unsigned)(chunk > 100u ? 100u : chunk));
-                    }
-                    if (cp > 0xFFFFu) {
-                        cp -= 0x10000u;
-                        qw_pdfw_printf(&cmap, "<%04X> <%04X%04X>\n",
-                                       (unsigned)(k + 1u),
-                                       (unsigned)(0xD800u + (cp >> 10)),
-                                       (unsigned)(0xDC00u + (cp & 1023u)));
-                    } else {
-                        qw_pdfw_printf(&cmap, "<%04X> <%04X>\n",
-                                       (unsigned)(k + 1u), (unsigned)cp);
-                    }
-                    if (k % 100u == 99u && k + 1u < g->count)
-                        qw_pdfw_puts(&cmap, "endbfchar\n");
-                }
-            } else
-#endif
             {
             qw_pdfw_printf(&cmap, "%lu beginbfchar\n",
                            (unsigned long)cjk_glyphs->count);
@@ -1273,7 +1215,7 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
     QwPdfFontSubset font_subset;
     QwPdfFontSubset cjk_subset;
     QwPdfWGlyphs glyphs;
-    QwPdfWGlyphs cjk_glyphs;
+    QwPdfWGlyphs cjk_glyphs, arabic = {0};
     int have_subset = 0;
     int have_cjk_subset = 0;
     QwPdfWriter writer;
@@ -1402,9 +1344,8 @@ int qw_pdf_write(const QwProvider *provider, const QwDocument *document,
             embedded_font = NULL;
         }
     }
-#ifdef QW_PDFW_FORWARD_SHAPING
     writer.flow_glyphs = &glyphs;
-#endif
+    writer.arabic_glyphs = &arabic;
     qw_pdfw_embedded_font = embedded_font;
     if (pdfa && qw_pdfw_flow_has_cjk(flow) &&
         (cjk_font == NULL || cjk_glyphs.count == 0u)) {
@@ -1479,6 +1420,9 @@ done:
     qw_pdfw_cjk_font = NULL;
     qw_pdfw_glyphs_free(&glyphs);
     qw_pdfw_glyphs_free(&cjk_glyphs);
+    qw_pdfw_glyphs_free(&arabic);
+    qw_pdf_font_free(qw_pdfw_arabic_font);
+    qw_pdfw_arabic_font = NULL;
     qw_arena_destroy(arena);
     return status;
 }

@@ -237,6 +237,15 @@ add_custom_command(
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/cjk.ttf"
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_font.py"
     VERBATIM)
+set(_qw_arabic_data "${CMAKE_CURRENT_BINARY_DIR}/arabic_data.c")
+add_custom_command(
+    OUTPUT "${_qw_arabic_data}"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_font.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/arabic.ttf" "${_qw_arabic_data}"
+        qw_pdf_arabic_font
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/arabic.ttf"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_font.py"
+    VERBATIM)
 set(_qw_icc_data "${CMAKE_CURRENT_BINARY_DIR}/icc_data.c")
 add_custom_command(
     OUTPUT "${_qw_icc_data}"
@@ -266,6 +275,7 @@ endif()
 add_library(quirewise_pdf ${QW_LIBRARY_TYPE}
     "${_qw_font_data}"
     "${_qw_cjk_data}"
+    "${_qw_arabic_data}"
     "${_qw_icc_data}"
     src/pdf_object.c
     src/pdf_pages.c
