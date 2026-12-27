@@ -104,7 +104,8 @@ static int qw_pdfw_emit_shape(QwPdfWriter *writer, QwBuffer *out,
         /* RTL clusters are emitted from the opposite end of the visual
          * buffer. Map the original scalars in stream order, never their
          * presentation forms. Retain the existing Indic visual CID order. */
-        if ((span > stop - start || (reverse && span == stop - start)) && span <= 63) {
+        if ((span > stop - start || (reverse && span == stop - start)) &&
+            span - (stop - start) < 63) {
             size_t offset = reverse ? stop - 1 - i : i - start;
             logical = s + first + offset;
             if (offset + 1 == stop - start) length += span - (stop - start);

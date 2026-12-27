@@ -37,7 +37,9 @@ static void check_flow_fallback(void) {
     QwBuffer output;
     int status;
     size_t i;
+    char boundary[64 * 3 + 1];
     const char *samples[] = {
+        boundary,
         "\xD8\xB3\xD9\x84\xD8\xA7\xD9\x85",
         "\xE0\xA4\x95\xE0\xA5\x8D\xE0\xA4\xB7\xE0\xA4\xBF",
         "e\xCC\x81" "a\xCC\x80",
@@ -52,6 +54,11 @@ static void check_flow_fallback(void) {
         "\xE0\xA4\x95\xE0\xA5\x8D\xE0\xA4\xB7\xE0\xA4\xBF "
         "\xE4\xB8\xAD\xE5\x9B\xBD"
     };
+    /* A 64-scalar cluster can shorten by one glyph. The CMap limit
+     * applies to an individual CID, not the whole cluster. */
+    memcpy(boundary, "\xE0\xA4\x95", 3);
+    for (i = 1; i < 64; ++i) memcpy(boundary + 3 * i, "\xE0\xA4\xBC", 3);
+    boundary[192] = 0;
     qw_error_clear(&error);
     builder = qw_document_builder_create(&error);
     CHECK(builder != NULL);
@@ -67,6 +74,9 @@ static void check_flow_fallback(void) {
     if (!doc) return;
     output = write_pdf(doc, &status);
     CHECK(status == QW_STATUS_OK);
+#ifdef QW_TEST_FORWARD_SHAPING
+    CHECK(buffer_contains(&output, "> <093C093C>"));
+#endif
     CHECK(buffer_contains(&output, "/F11 "));
     CHECK(buffer_contains(&output, "/BaseFont /NotoSansArabic-Regular"));
     CHECK(buffer_contains(&output, "/F10 "));

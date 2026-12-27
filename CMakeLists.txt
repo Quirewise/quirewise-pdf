@@ -589,6 +589,7 @@ if(BUILD_TESTING)
     add_test(NAME quirewise_pdf_flow_columns COMMAND quirewise_pdf_flow_columns_test)
 
     if(QUIREWISE_PDF_USE_LAYOUT AND QUIREWISE_PDF_USE_FONT AND QUIREWISE_PDF_USE_SHAPING)
+        target_compile_definitions(quirewise_pdf_flow_fallback_test PRIVATE QW_TEST_FORWARD_SHAPING=1)
         add_executable(quirewise_pdf_forward_shape_test tests/pdf_forward_shape_test.c)
         target_compile_features(quirewise_pdf_forward_shape_test PRIVATE c_std_11)
         target_link_libraries(quirewise_pdf_forward_shape_test PRIVATE Quirewise::Pdf)
