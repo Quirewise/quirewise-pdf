@@ -99,7 +99,11 @@ viewer preference, not a permission bit.
   `QUIREWISE_PDF_USE_SHAPING` together with a Shaping build providing
   `qws_shape_truetype_run` for contextual forms. Mark positioning and
   mixed-script fallback within one word remain limited. The original
-  logical text is recorded in ActualText for these runs.
+  logical text is recorded in ActualText for these runs. Arabic word
+  placement handles a single style run on a line. It does not implement
+  the full Unicode bidirectional algorithm across runs. Extractors that
+  infer lines from glyph positions can insert breaks at script boundaries
+  or collapse repeated combining marks even when ActualText is intact.
   Bundled font provenance, license notices, real cmap coverage and the
   read-side font source policy are recorded in
   [`docs/font-assets.md`](docs/font-assets.md).

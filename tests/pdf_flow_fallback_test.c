@@ -82,5 +82,6 @@ int main(void) {
     qw_error_clear(&error);
     CHECK(quirewise_pdf_register(&error) == QW_STATUS_OK);
     check_flow_fallback();
+    check_leading_joiner();
     return g_failures ? 1 : 0;
 }

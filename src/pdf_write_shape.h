@@ -84,6 +84,8 @@ static int qw_pdfw_emit_shape(QwPdfWriter *writer, QwBuffer *out,
     for (i = 0; i < count; ++i) if (!glyphs[i].rtl) reverse = 0;
     if (reverse)
         for (i = 0; i < count; ++i) x += glyphs[i].advance * pt / 1000.0;
+#else
+    (void)s;
 #endif
     if (qw_pdfw_printf(out, "BT /F%d %.2f Tf ", arabic ? 11 : 10, pt)
         != QW_STATUS_OK) return 0;
@@ -226,37 +228,14 @@ static int qw_pdfw_face_for(uint32_t cp, int preceding) {
     return 10;
 }
 
-static int qw_pdfw_shape(const char *text, size_t size, double pt,
-                         QwPdfWriter *writer, QwBuffer *out, double x,
-                         double y, double *width) {
+static int qw_pdfw_pieces(const char *text, size_t size, double pt,
+                          QwPdfWriter *writer, QwBuffer *out, double x,
+                          double y, double *width) {
     const unsigned char *bytes = (const unsigned char *)text;
-    size_t pos = 0, len, start, n;
+    size_t pos, len, start, n, controls_end = 0;
+    int face = 0, control_face = 10;
     uint32_t cp;
-    int needed = 0, face = 0;
     double measured = 0;
-    if (!qw_pdfw_embedded_font || !qw_pdfw_needs_cjk(text, size)) return 0;
-    while (pos < size) {
-        if (!qw_pdfw_utf8_next(bytes + pos, size - pos, &cp, &len)) return 0;
-        pos += len;
-        if (qw_pdfw_winansi_code(cp) < 0 && qw_pdfw_face_for(cp, 0) != 9) needed = 1;
-    }
-    if (!needed) return 0;
-    /* Use one substitution for the complete word. Reordering the logical
-     * text of each face separately would lose the input reading order. */
-    if (out) {
-        if (qw_pdfw_puts(out, "/Span << /ActualText <FEFF") != QW_STATUS_OK) return -1;
-        for (pos = 0; pos < size; pos += len) {
-            if (!qw_pdfw_utf8_next(bytes + pos, size - pos, &cp, &len)) return -1;
-            if (cp > 0xFFFFu) {
-                cp -= 0x10000u;
-                if (qw_pdfw_printf(out, "%04X", (unsigned)(0xD800u + (cp >> 10)))
-                    != QW_STATUS_OK) return -1;
-                cp = 0xDC00u + (cp & 1023u);
-            }
-            if (qw_pdfw_printf(out, "%04X", (unsigned)cp) != QW_STATUS_OK) return -1;
-        }
-        if (qw_pdfw_puts(out, "> >> BDC\n") != QW_STATUS_OK) return -1;
-    }
     pos = 0;
     while (pos < size) {
         double advance = 0;
@@ -266,6 +245,26 @@ static int qw_pdfw_shape(const char *text, size_t size, double pt,
             int next;
             if (!qw_pdfw_utf8_next(bytes + pos, size - pos, &cp, &len)) return -1;
             next = qw_pdfw_face_for(cp, face);
+            if ((cp == 0x200C || cp == 0x200D) && face != 11) {
+                /* Inspect a chain only once. A leading joiner affects the
+                 * following Arabic letter even at a fallback boundary. */
+                if (pos >= controls_end) {
+                    controls_end = pos + len;
+                    control_face = 10;
+                    while (controls_end < size) {
+                        uint32_t after;
+                        size_t bytes_after;
+                        if (!qw_pdfw_utf8_next(bytes + controls_end, size - controls_end,
+                                               &after, &bytes_after)) return -1;
+                        if (after != 0x200C && after != 0x200D) {
+                            if (qw_pdfw_face_for(after, 0) == 11) control_face = 11;
+                            break;
+                        }
+                        controls_end += bytes_after;
+                    }
+                }
+                next = control_face;
+            }
             if (n && next != face) break;
             face = next;
             ++n;
@@ -291,6 +290,49 @@ static int qw_pdfw_shape(const char *text, size_t size, double pt,
             return -1;
         measured += advance;
     }
+    *width = measured;
+    return 1;
+}
+
+#include "pdf_write_bidi.h"
+
+static int qw_pdfw_shape(const char *text, size_t size, double pt,
+                         QwPdfWriter *writer, QwBuffer *out, double x,
+                         double y, double *width) {
+    const unsigned char *bytes = (const unsigned char *)text;
+    size_t pos = 0, len;
+    uint32_t cp;
+    int needed = 0, arabic = 0;
+    double measured = 0;
+    if (!qw_pdfw_embedded_font || !qw_pdfw_needs_cjk(text, size)) return 0;
+    while (pos < size) {
+        if (!qw_pdfw_utf8_next(bytes + pos, size - pos, &cp, &len)) return 0;
+        pos += len;
+        if (cp >= 0x0600 && cp <= 0x06FF) arabic = 1;
+        if (qw_pdfw_winansi_code(cp) < 0 && qw_pdfw_face_for(cp, 0) != 9) needed = 1;
+    }
+    if (!needed) return 0;
+    /* Use one substitution for the complete span. Reordering the logical
+     * text of each face separately would lose the input reading order. */
+    if (out) {
+        if (qw_pdfw_puts(out, "/Span << /ActualText <FEFF") != QW_STATUS_OK) return -1;
+        for (pos = 0; pos < size; pos += len) {
+            if (!qw_pdfw_utf8_next(bytes + pos, size - pos, &cp, &len)) return -1;
+            if (cp > 0xFFFFu) {
+                cp -= 0x10000u;
+                if (qw_pdfw_printf(out, "%04X", (unsigned)(0xD800u + (cp >> 10)))
+                    != QW_STATUS_OK) return -1;
+                cp = 0xDC00u + (cp & 1023u);
+            }
+            if (qw_pdfw_printf(out, "%04X", (unsigned)cp) != QW_STATUS_OK) return -1;
+        }
+        if (qw_pdfw_puts(out, "> >> BDC\n") != QW_STATUS_OK) return -1;
+    }
+    if (arabic && memchr(text, ' ', size)) {
+        if (qw_pdfw_bidi_words(text, size, pt, writer, out, x, y, &measured) < 0)
+            return -1;
+    } else if (qw_pdfw_pieces(text, size, pt, writer, out, x, y, &measured) < 0)
+        return -1;
     if (out && qw_pdfw_puts(out, "EMC\n") != QW_STATUS_OK) return -1;
     *width = measured;
     return 1;
