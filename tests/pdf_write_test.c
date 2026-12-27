@@ -4202,8 +4202,6 @@ static void check_writer_bookmarks(void) {
     }
 }
 
-#include "pdf_flow_fallback.h"
-
 int main(void) {
     QwError error;
     QwDocument *document;
@@ -4220,7 +4218,6 @@ int main(void) {
         check_roundtrip(document);
         qw_document_free(document);
     }
-    check_flow_fallback();
     check_list_geometry();
     check_long_paragraph_pagination();
     check_table_cell_wrapping();

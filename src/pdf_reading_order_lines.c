@@ -72,6 +72,32 @@ static void ro_rect_add_rect(QwPdfLayoutRect *rect,
     ro_rect_add_point(rect, other->x1, other->y1, initialized);
 }
 
+/* A horizontal ActualText span can paint from right to left with
+ * individually positioned, positive-advance glyphs. Its selection quad
+ * starts at the first painted glyph. For line grouping only, project a
+ * contiguous run from the leftmost glyph to avoid a fictitious column gap. */
+static QwPdfLayoutQuad ro_line_quad(const QwPdfLayoutSnapshot *layout,
+                                    const QwPdfLayoutCluster *cluster) {
+    QwPdfLayoutQuad quad = cluster->selection_quad;
+    const QwPdfLayoutGlyph *prev = NULL;
+    uint32_t i;
+    if (cluster->mapping_source != QW_PDF_LAYOUT_MAP_ACTUAL_TEXT ||
+        cluster->glyph_count < 2 || cluster->baseline.dy != 0 ||
+        cluster->baseline.dx <= 0) return quad;
+    for (i = 0; i < cluster->glyph_count; ++i) {
+        const QwPdfLayoutGlyph *g = qw_pdf_layout_glyph(layout, cluster->glyph_first + i);
+        if (!g || g->advance.dx < 0 || g->advance.dy != 0 ||
+            (prev && (g->origin.y != prev->origin.y ||
+             fabs(g->origin.x + g->advance.dx - prev->origin.x) > 0.01))) return quad;
+        prev = g;
+    }
+    if (prev) {
+        double shift = prev->origin.x - quad.corner[0].x;
+        for (i = 0; i < 4; ++i) quad.corner[i].x += shift;
+    }
+    return quad;
+}
+
 static void ro_quad_bbox(const QwPdfLayoutQuad *quad, QwPdfLayoutRect *out) {
     int initialized = 0;
     int corner;
@@ -246,12 +272,13 @@ int ro_build_cluster_info(RoBuild *build) {
         }
         record->dir_x = dir_x;
         record->dir_y = dir_y;
-        record->ref_x = cluster->selection_quad.corner[0].x;
+        QwPdfLayoutQuad line_quad = ro_line_quad(layout, cluster);
+        record->ref_x = line_quad.corner[0].x;
         record->ref_y = cluster->selection_quad.corner[0].y;
         record->perp = -dir_y * record->ref_x + dir_x * record->ref_y;
         record->pos = dir_x * record->ref_x + dir_y * record->ref_y;
         record->size = ro_up_length(cluster);
-        ro_quad_bbox(&cluster->selection_quad, &record->bbox);
+        ro_quad_bbox(&line_quad, &record->bbox);
         record->center_x = 0.5 * (record->bbox.x0 + record->bbox.x1);
         record->center_y = 0.5 * (record->bbox.y0 + record->bbox.y1);
         if ((cluster->ink_flags & QW_PDF_LAYOUT_INK_VALID) != 0u) {
@@ -631,7 +658,8 @@ int ro_split_lines(RoBuild *build) {
             double along_max = 0.0;
             int start_new = 0;
             if (cluster == NULL) continue;
-            ro_quad_along(&cluster->selection_quad, dir_x, dir_y,
+            QwPdfLayoutQuad line_quad = ro_line_quad(build->layout, cluster);
+            ro_quad_along(&line_quad, dir_x, dir_y,
                           &along_min, &along_max);
             if (!have_prev) {
                 start_new = 1;

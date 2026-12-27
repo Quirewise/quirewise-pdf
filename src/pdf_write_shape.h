@@ -71,25 +71,12 @@ static size_t qw_pdfw_source_cid(QwPdfWriter *writer, QwPdfWGlyphs *font,
 }
 
 static int qw_pdfw_emit_shape(QwPdfWriter *writer, QwBuffer *out,
-                               const uint32_t *s, size_t n,
+                               const uint32_t *s,
                                const QwPdfFlowGlyph *glyphs, size_t count, int arabic,
                                double x, double y, double pt) {
     size_t i, k, step;
     int reverse = 0;
     QwPdfWGlyphs *font = arabic ? writer->arabic_glyphs : writer->flow_glyphs;
-    if (qw_pdfw_puts(out, "/Span << /ActualText <FEFF") != QW_STATUS_OK)
-        return 0;
-    for (i = 0; i < n; ++i) {
-        uint32_t c = s[i];
-        if (c > 0xFFFFu) {
-            c -= 0x10000u;
-            if (qw_pdfw_printf(out, "%04X", (unsigned)(0xD800u + (c >> 10))) !=
-                QW_STATUS_OK) return 0;
-            c = 0xDC00u + (c & 1023u);
-        }
-        if (qw_pdfw_printf(out, "%04X", (unsigned)c) != QW_STATUS_OK)
-            return 0;
-    }
 #ifdef QW_PDFW_FORWARD_SHAPING
     /* Paint a pure RTL run from its right edge so content-stream order
      * remains logical for readers which ignore marked-content ActualText. */
@@ -98,7 +85,7 @@ static int qw_pdfw_emit_shape(QwPdfWriter *writer, QwBuffer *out,
     if (reverse)
         for (i = 0; i < count; ++i) x += glyphs[i].advance * pt / 1000.0;
 #endif
-    if (qw_pdfw_printf(out, "> >> BDC\nBT /F%d %.2f Tf ", arabic ? 11 : 10, pt)
+    if (qw_pdfw_printf(out, "BT /F%d %.2f Tf ", arabic ? 11 : 10, pt)
         != QW_STATUS_OK) return 0;
     if (!reverse && qw_pdfw_printf(out, "%.2f %.2f Td <", x, y) != QW_STATUS_OK) return 0;
     for (step = 0; step < count; ++step) {
@@ -112,9 +99,13 @@ static int qw_pdfw_emit_shape(QwPdfWriter *writer, QwBuffer *out,
         size_t first = glyphs[i].source_first, span = glyphs[i].source_count;
         while (start && glyphs[start - 1].source_first == first) --start;
         while (stop < count && glyphs[stop].source_first == first) ++stop;
-        if (span > stop - start && span <= 63) {
-            logical = s + first + (i - start);
-            if (i + 1 == stop) length += span - (stop - start);
+        /* RTL clusters are emitted from the opposite end of the visual
+         * buffer. Map the original scalars in stream order, never their
+         * presentation forms. Retain the existing Indic visual CID order. */
+        if ((span > stop - start || (reverse && span == stop - start)) && span <= 63) {
+            size_t offset = reverse ? stop - 1 - i : i - start;
+            logical = s + first + offset;
+            if (offset + 1 == stop - start) length += span - (stop - start);
         } else if (span == 1) logical = s + first;
 #endif
         if (reverse) {
@@ -130,16 +121,14 @@ static int qw_pdfw_emit_shape(QwPdfWriter *writer, QwBuffer *out,
             return 0;
     }
     if (!arabic) writer->shaped = 1;
-    return qw_pdfw_puts(out, "> Tj ET\nEMC\n") == QW_STATUS_OK;
+    return qw_pdfw_puts(out, "> Tj ET\n") == QW_STATUS_OK;
 }
 
-/* Return 1 for a shaped run, 0 to use the original WinAnsi/CJK route, and
- * -1 if output cannot be committed. The same advances drive fitting and W. */
-static int qw_pdfw_shape(const char *text, size_t size, double pt,
-                         QwPdfWriter *writer, QwBuffer *out, double x,
-                         double y, double *width) {
-    size_t n = 0, i, used = 0, count = 0;
-    int selected = 0, result = 0, missing = 0, arabic = 0;
+static int qw_pdfw_shape_face(const char *text, size_t size, size_t n, int arabic,
+                              double pt, QwPdfWriter *writer, QwBuffer *out,
+                              double x, double y, double *width) {
+    size_t i, used, count = 0;
+    int result = -1, missing = 0;
     uint32_t *s = NULL;
     QwPdfFlowGlyph *glyphs = NULL;
     QwPdfFont *face = qw_pdfw_embedded_font;
@@ -149,30 +138,14 @@ static int qw_pdfw_shape(const char *text, size_t size, double pt,
     const uint8_t *bytes;
     size_t length;
 #endif
-    if (!face || !qw_pdfw_needs_cjk(text, size)) return 0;
-    while (used < size) {
-        size_t len;
-        uint32_t cp;
-        if (!qw_pdfw_utf8_next((const unsigned char *)text + used, size - used, &cp, &len))
-            return 0;
-        used += len;
-        ++n;
-        if (cp >= 0x0600 && cp <= 0x06FF) arabic = 1;
-        if (qw_pdfw_winansi_code(cp) >= 0) continue;
-        if (qw_pdfw_cjk_font && qw_pdf_font_gid(qw_pdfw_cjk_font, cp)) return 0;
-        if (qw_pdf_font_gid(face, cp)) selected = 1;
-#ifdef QW_PDFW_FORWARD_SHAPING
-        if (qwu_bidi_class(cp) == QWU_BIDI_R) selected = 1;
-#endif
-    }
-    if (!n || n > UINT32_MAX || n > SIZE_MAX / sizeof(*glyphs)) return 0;
+    if (!n || n > UINT32_MAX || n > SIZE_MAX / sizeof(*glyphs)) return -1;
     if (arabic) {
         if (!qw_pdfw_arabic_font)
             qw_pdfw_arabic_font = qw_pdfw_load_font_bytes(qw_pdf_arabic_font_bytes,
                                                           qw_pdf_arabic_font_size);
         face = qw_pdfw_arabic_font;
-        if (!face) return 0;
-    } else if (!selected) return 0;
+        if (!face) return -1;
+    }
     s = (uint32_t *)calloc(n, sizeof(*s));
     glyphs = (QwPdfFlowGlyph *)calloc(n, sizeof(*glyphs));
     if (!s || !glyphs) { result = -1; goto done; }
@@ -217,7 +190,6 @@ static int qw_pdfw_shape(const char *text, size_t size, double pt,
             uint16_t gid = qw_pdf_font_gid(face, '?');
             if (!gid) goto done;
             missing = 1;
-            glyphs[i].scalar = '?';
             glyphs[i].gid = gid;
             glyphs[i].advance = qw_pdf_font_advance(face, gid);
         }
@@ -229,7 +201,7 @@ static int qw_pdfw_shape(const char *text, size_t size, double pt,
                               "Unmapped glyphs use '?' with logical ActualText", NULL);
     }
     *width = measured;
-    result = writer && !qw_pdfw_emit_shape(writer, out, s, n, glyphs, count, arabic,
+    result = writer && !qw_pdfw_emit_shape(writer, out, s, glyphs, count, arabic,
                                             x, y, pt) ? -1 : 1;
 done:
 #ifdef QW_PDFW_FORWARD_SHAPING
@@ -241,4 +213,85 @@ done:
     free(glyphs);
     free(s);
     return result;
+}
+
+/* Only split runs requiring fallback. Ordinary WinAnsi and CJK text stays
+ * on its original route. Controls belong to the joining script, except
+ * beside CJK where the blank glyph must come from the Flow face. */
+static int qw_pdfw_face_for(uint32_t cp, int preceding) {
+    if (cp == 0x200C || cp == 0x200D) return preceding == 11 ? 11 : 10;
+    if (cp >= 0x0600 && cp <= 0x06FF) return 11;
+    if (qw_pdfw_winansi_code(cp) < 0 && qw_pdfw_cjk_font &&
+        qw_pdf_font_gid(qw_pdfw_cjk_font, cp)) return 9;
+    return 10;
+}
+
+static int qw_pdfw_shape(const char *text, size_t size, double pt,
+                         QwPdfWriter *writer, QwBuffer *out, double x,
+                         double y, double *width) {
+    const unsigned char *bytes = (const unsigned char *)text;
+    size_t pos = 0, len, start, n;
+    uint32_t cp;
+    int needed = 0, face = 0;
+    double measured = 0;
+    if (!qw_pdfw_embedded_font || !qw_pdfw_needs_cjk(text, size)) return 0;
+    while (pos < size) {
+        if (!qw_pdfw_utf8_next(bytes + pos, size - pos, &cp, &len)) return 0;
+        pos += len;
+        if (qw_pdfw_winansi_code(cp) < 0 && qw_pdfw_face_for(cp, 0) != 9) needed = 1;
+    }
+    if (!needed) return 0;
+    /* Use one substitution for the complete word. Reordering the logical
+     * text of each face separately would lose the input reading order. */
+    if (out) {
+        if (qw_pdfw_puts(out, "/Span << /ActualText <FEFF") != QW_STATUS_OK) return -1;
+        for (pos = 0; pos < size; pos += len) {
+            if (!qw_pdfw_utf8_next(bytes + pos, size - pos, &cp, &len)) return -1;
+            if (cp > 0xFFFFu) {
+                cp -= 0x10000u;
+                if (qw_pdfw_printf(out, "%04X", (unsigned)(0xD800u + (cp >> 10)))
+                    != QW_STATUS_OK) return -1;
+                cp = 0xDC00u + (cp & 1023u);
+            }
+            if (qw_pdfw_printf(out, "%04X", (unsigned)cp) != QW_STATUS_OK) return -1;
+        }
+        if (qw_pdfw_puts(out, "> >> BDC\n") != QW_STATUS_OK) return -1;
+    }
+    pos = 0;
+    while (pos < size) {
+        double advance = 0;
+        start = pos;
+        n = 0;
+        while (pos < size) {
+            int next;
+            if (!qw_pdfw_utf8_next(bytes + pos, size - pos, &cp, &len)) return -1;
+            next = qw_pdfw_face_for(cp, face);
+            if (n && next != face) break;
+            face = next;
+            ++n;
+            pos += len;
+        }
+        if (face == 9) {
+            size_t cursor = start;
+            if (out && qw_pdfw_printf(out, "BT /F9 %.2f Tf %.2f %.2f Td <",
+                                      pt, x + measured, y) != QW_STATUS_OK) return -1;
+            while (cursor < pos) {
+                uint16_t gid;
+                if (!qw_pdfw_utf8_next(bytes + cursor, pos - cursor, &cp, &len)) return -1;
+                cursor += len;
+                gid = qw_pdf_font_gid(qw_pdfw_cjk_font, cp);
+                advance += qw_pdf_font_advance(qw_pdfw_cjk_font, gid) * pt / 1000.0;
+                if (qw_pdfw_cjk_subset) gid = qw_pdfw_cjk_subset->map[gid];
+                if (out && (!gid || gid == 0xFFFF ||
+                    qw_pdfw_printf(out, "%04X", (unsigned)gid) != QW_STATUS_OK)) return -1;
+            }
+            if (out && qw_pdfw_puts(out, "> Tj ET\n") != QW_STATUS_OK) return -1;
+        } else if (qw_pdfw_shape_face(text + start, pos - start, n, face == 11,
+                                      pt, writer, out, x + measured, y, &advance) < 0)
+            return -1;
+        measured += advance;
+    }
+    if (out && qw_pdfw_puts(out, "EMC\n") != QW_STATUS_OK) return -1;
+    *width = measured;
+    return 1;
 }

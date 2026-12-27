@@ -570,6 +570,15 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME quirewise_pdf_write COMMAND quirewise_pdf_write_test)
 
+    add_executable(quirewise_pdf_flow_fallback_test tests/pdf_flow_fallback_test.c)
+    target_compile_features(quirewise_pdf_flow_fallback_test PRIVATE c_std_11)
+    target_link_libraries(quirewise_pdf_flow_fallback_test PRIVATE Quirewise::Pdf)
+    if(QUIREWISE_PDF_USE_UNICODE_NORMALIZATION)
+        target_compile_definitions(quirewise_pdf_flow_fallback_test PRIVATE
+            QUIREWISE_PDF_USE_UNICODE_NORMALIZATION=1)
+    endif()
+    add_test(NAME quirewise_pdf_flow_fallback COMMAND quirewise_pdf_flow_fallback_test)
+
     add_executable(quirewise_pdf_flow_columns_test tests/pdf_flow_columns_test.c)
     target_compile_features(quirewise_pdf_flow_columns_test PRIVATE c_std_11)
     target_link_libraries(quirewise_pdf_flow_columns_test PRIVATE Quirewise::Pdf)
