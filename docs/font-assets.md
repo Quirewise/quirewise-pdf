@@ -8,23 +8,29 @@ are not part of the distribution.
 
 ## 1. Bundled font assets
 
-Only two font programs are bundled.  Both are compiled into the library as
-byte arrays; neither is installed as a standalone font file.
+Three font programs are bundled as compiled byte arrays. None is installed
+as a standalone font. The Arabic face is reserved for the Flow writer.
+The read-side provider continues to enumerate its original two faces.
 
 | Asset | SHA-256 | Bytes | Family / style (from name table) | Units/em | Glyphs | Mapped code points |
 |---|---|---|---:|---|---:|---:|---:|
 | `assets/font.ttf` | `bfb7bb691513f12e734dc346c03a03f784912432d7e3fa8e56efcf906fe86b3d` | 2,049,096 | Noto Sans Regular (variable: wght 100..900 default 400, wdth 62.5..100 default 100); version 2.015 | 1000 | 4,515 | 3,094 |
 | `assets/cjk.ttf` | `f348f9897fc2e703dfdaefedf28110135bf9f5b64fc9ee60c8b9949bb26d79e1` | 2,455,820 | Noto Sans SC Thin (typographic family "Noto Sans SC", subfamily "Thin"); version 2.004-H2 | 1000 | 8,386 | 7,710 |
+| `assets/arabic.ttf` | `63111b5b2e074dd48cc67692e0a2726d86ee94c1c37fe8598257b7b4e87e869e` | 844,676 | Noto Sans Arabic Regular 2.012 (variable) | 1000 | 1,711 | 1,561 |
+
+The unmodified [Arabic font](https://github.com/google/fonts/blob/8b0a1d0f5983c89bc2b93f1b5fb55f9e252744b5/ofl/notosansarabic/NotoSansArabic%5Bwdth%2Cwght%5D.ttf)
+is distributed under [OFL 1.1](https://github.com/google/fonts/blob/8b0a1d0f5983c89bc2b93f1b5fb55f9e252744b5/ofl/notosansarabic/OFL.txt).
+The two original assets have the provenance limitations described below.
 
 License and notice files:
 
 - `assets/OFL.txt` (4,489 B, SHA-256 `bf51547e7634b219e85d0391a5836850696497e0cef079857978f286b5d9377f`):
   SIL Open Font License 1.1 with `Copyright 2022 The Noto Project Authors
   (https://github.com/notofonts/latin-greek-cyrillic)`.
-- `assets/NOTICE-fonts.txt`: both fonts' own copyright notices (name ID 0)
+- `assets/NOTICE-fonts.txt`: all three fonts' copyright notices (name ID 0)
   and identity facts.  `OFL.txt` carries the Noto Sans (Latin/Greek/Cyrillic)
   copyright line only; the CJK asset's copyright is Adobe's, so the notice
-  file was added to satisfy OFL condition 2 for both bundled fonts.  Both
+  file was added to satisfy OFL condition 2 for the bundled fonts.  Both
   files are installed to `${CMAKE_INSTALL_DATADIR}/doc/QuirewisePdf`.
 
 ## 2. Provenance and license findings
@@ -53,7 +59,7 @@ License and notice files:
     6,763 CJK ideographs + kana/bopomofo/fullwidth) of Noto Sans SC Thin
     produced locally on 2026-11-23.  It does not use the reserved name
     "Source" in its primary name, and it stays under the OFL.
-- **License conclusion**: both assets may be redistributed with the package
+- **License conclusion**: all three assets may be redistributed with the package
   under the SIL Open Font License 1.1, provided the copyright notices and the
   license accompany the fonts and they are not sold by themselves.  The
   in-tree `OFL.txt` lacked the Adobe copyright notice for the CJK asset and
@@ -62,7 +68,7 @@ License and notice files:
   font package was introduced, no system font is copied into the package, and
   no external shaping/typography engine is invoked.
 - **Remaining provenance gaps** (not license failures):
-  - no upstream acquisition record (URL/hash/date) or subsetting script is
+  - for the original two assets, no upstream acquisition record (URL/hash/date) or subsetting script is
     retained, so "byte-identical to upstream" is not established and the CJK
     subset cannot be reproduced from this repository alone.  The name-table
     version strings and timestamps above are the available records;
@@ -129,12 +135,13 @@ License and notice files:
 ## 4. Build and packaging path
 
 - `CMakeLists.txt` runs `tools/embed_font.py` at build time to turn
-  `assets/font.ttf` → `font_data.c` (`qw_pdf_embedded_font_bytes/_size`) and
-  `assets/cjk.ttf` → `cjk_data.c` (`qw_pdf_cjk_font_bytes/_size`); both are
-  compiled into `quirewise_pdf`.
-- The writer uses them as F8 (embedded TrueType subset, Latin) and F9
-  (Type0/CIDFontType2 subset, CJK) in `src/pdf_write_document.c`; the
-  subsetter in `src/font/pdf_font.c` rebuilds only `cmap/glyf/head/hhea/hmtx/
+  `assets/font.ttf` → `font_data.c` (`qw_pdf_embedded_font_bytes/_size`),
+  `assets/cjk.ttf` → `cjk_data.c` (`qw_pdf_cjk_font_bytes/_size`), and
+  `assets/arabic.ttf` → `arabic_data.c` (`qw_pdf_arabic_font_bytes/_size`).
+  All three arrays are compiled into `quirewise_pdf`.
+- The writer uses F8 for the Latin subset and F9 for the CJK subset.
+  F10 shares the F8 program using a CID encoding. F11 embeds the Arabic
+  program when needed. The subsetter in `src/font/pdf_font.c` rebuilds only `cmap/glyf/head/hhea/hmtx/
   loca/maxp`, so variation tables (`fvar/gvar/...`) are dropped and the
   default instance (wght 400, wdth 100) is used for `font.ttf`.
 - `quirewise_pdf_font_test` compiles with `QW_PDF_FONT_ASSET=assets/font.ttf`.

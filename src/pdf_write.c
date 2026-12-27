@@ -39,6 +39,9 @@ extern const unsigned long qw_pdf_srgb_icc_size;
 /* The embedded faces are process-global only for measuring; writes are not
  * re-entrant across threads in the current core anyway. */
 QW_PDF_WRITE_LOCAL QwPdfFont *qw_pdfw_embedded_font;
+QW_PDF_WRITE_LOCAL QwPdfFont *qw_pdfw_arabic_font;
+extern const unsigned char qw_pdf_arabic_font_bytes[];
+extern const unsigned long qw_pdf_arabic_font_size;
 QW_PDF_WRITE_LOCAL QwPdfFont *qw_pdfw_cjk_font;
 QW_PDF_WRITE_LOCAL QwPdfFontSubset *qw_pdfw_cjk_subset;
 
@@ -832,17 +835,13 @@ QW_PDF_WRITE_LOCAL int qw_pdfw_positioned_text_check(const char *text,
     return 1;
 }
 
-#ifdef QW_PDFW_FORWARD_SHAPING
 #include "pdf_write_shape.h"
-#endif
 
 static double qw_pdfw_measure(const char *text, size_t size, double size_pt,
                               uint32_t flags, int code) {
-#ifdef QW_PDFW_FORWARD_SHAPING
     double width;
     if (!code && qw_pdfw_shape(text, size, size_pt, NULL, NULL, 0, 0, &width) > 0)
         return width;
-#endif
     return qw_pdfw_plain_measure(text, size, size_pt, flags, code);
 }
 
@@ -1116,7 +1115,6 @@ static int qw_pdfw_text_at_height(QwPdfWriter *writer, double x,
     if (page == NULL) {
         return QW_STATUS_ERR_INTERNAL;
     }
-#ifdef QW_PDFW_FORWARD_SHAPING
     if (!code && writer->flow_glyphs) {
         int shaped = qw_pdfw_shape(text, size, font_size, writer, &page->content,
                                     x, page_height - y_from_top, &width);
@@ -1126,7 +1124,6 @@ static int qw_pdfw_text_at_height(QwPdfWriter *writer, double x,
             goto decorate;
         }
     }
-#endif
     width = qw_pdfw_plain_measure(text, size, font_size, flags, code);
     if (width <= 0) {
         return QW_STATUS_OK;
@@ -1166,9 +1163,7 @@ static int qw_pdfw_text_at_height(QwPdfWriter *writer, double x,
         }
         qw_pdfw_puts(&page->content, " Tj ET\n");
     }
-#ifdef QW_PDFW_FORWARD_SHAPING
 decorate:
-#endif
     if (flags & QW_STYLE_UNDERLINE) {
         qw_pdfw_printf(&page->content,
                        "q 0 0 0 rg %.2f %.2f %.2f 1 re f Q\n", x,
@@ -1660,6 +1655,7 @@ done:
     return status;
 }
 
+#include "pdf_write_rtl_lines.h"
 static int qw_pdfw_emit_line(QwPdfWriter *writer, const QwlLineBox *box,
                               double x, double right, double line_y,
                               const QwPdfWParagraphItem *items,
@@ -1673,6 +1669,8 @@ static int qw_pdfw_emit_line(QwPdfWriter *writer, const QwlLineBox *box,
     size_t spaces_emitted = 0u;
     int word_on_line = 0;
     int first_item = 1;
+    if (!code && qw_pdfw_join_line(items, first, limit))
+        return qw_pdfw_joined_text(writer, items, first, limit, x, line_y, font_size);
     for (i = first; i < limit; ++i) {
         const QwPdfWParagraphItem *item = &items[i];
         double word_x;
@@ -1994,7 +1992,9 @@ done:
 }
 #endif
 
-/* Word-wrapped inline runs. */
+#ifndef QUIREWISE_PDF_USE_LAYOUT
+#include "pdf_write_rtl_lines.h"
+#endif
 static int qw_pdfw_paragraph(QwPdfWriter *writer, double x, double *y,
                              double right, const QwRun *runs, size_t count,
                              double font_size, uint32_t base_flags, int code,
@@ -2005,6 +2005,8 @@ static int qw_pdfw_paragraph(QwPdfWriter *writer, double x, double *y,
                                     count, font_size, base_flags,
                                     code);
 #else
+    if (!code && count == 1 && qw_pdfw_rtl_paragraph(runs))
+        return qw_pdfw_rtl_lines(writer, x, y, right, runs, font_size, base_flags);
     size_t line_has_text = 0;
     double line_start_x = x;
     size_t i;
@@ -2035,19 +2037,6 @@ static int qw_pdfw_paragraph(QwPdfWriter *writer, double x, double *y,
             if (end > start) {
                 double word_width = qw_pdfw_measure(text + start, end - start,
                                                     font_size, flags, code);
-#ifdef QUIREWISE_PDF_USE_LAYOUT
-                {
-                    QwlWrapWordPosition fit;
-                    qwl_wrap_fit_word(writer->cursor_x, line_start_x, right,
-                                      word_width, space_width,
-                                      (int)line_has_text, &fit);
-                    if (fit.breaks_line) {
-                        *y += qw_pdfw_line_height(font_size);
-                        line_has_text = 0;
-                    }
-                    writer->cursor_x = fit.word_x;
-                }
-#else
                 double advance = line_has_text ? space_width : 0.0;
                 if (line_has_text &&
                     writer->cursor_x + advance + word_width > right) {
@@ -2059,7 +2048,6 @@ static int qw_pdfw_paragraph(QwPdfWriter *writer, double x, double *y,
                 if (line_has_text && advance > 0) {
                     writer->cursor_x += advance;
                 }
-#endif
                 /* Only the first word of a line can move that line to a
                  * new page: a wrapped/hard-broken line that would cross the
                  * bottom margin starts a page instead of running off it. */

@@ -92,6 +92,18 @@ viewer preference, not a permission bit.
   OFL-1.1) with `/W`, `/ToUnicode` and `/Identity-H` for CJK. When the bundled
   CJK subset is unavailable the writer falls back to the non-embedded
   `/STSong-Light` CID font (F7) and reports `pdf/cjk_font_substitution`.
+  Flow text missing from F9 can use a separate CID encoding of Noto Sans
+  (F10) or the bundled Noto Sans Arabic face (F11). The default build
+  uses nominal glyphs and reports `pdf/basic_glyph_placement`. Enable
+  `QUIREWISE_PDF_USE_FONT`, `QUIREWISE_PDF_USE_LAYOUT` and
+  `QUIREWISE_PDF_USE_SHAPING` together with a Shaping build providing
+  `qws_shape_truetype_run` for contextual forms. Mark positioning and
+  mixed-script fallback within one word remain limited. The original
+  logical text is recorded in ActualText for these runs. Arabic word
+  placement handles a single style run on a line. It does not implement
+  the full Unicode bidirectional algorithm across runs. Extractors that
+  infer lines from glyph positions can insert breaks at script boundaries
+  or collapse repeated combining marks even when ActualText is intact.
   Bundled font provenance, license notices, real cmap coverage and the
   read-side font source policy are recorded in
   [`docs/font-assets.md`](docs/font-assets.md).
