@@ -17,6 +17,18 @@ set(QUIREWISE_IR_SOURCE_DIR "" CACHE PATH
 # public headers, exports and ABI stay exactly as before.
 option(QUIREWISE_PDF_BUILD_EDIT
        "Build the optional in-memory PDF editing model (Quirewise::PdfEdit)" OFF)
+# Optional M8-ALG3 Gray8 PDF scan deskew (requires EDIT). Off by default:
+# without it the scan API is present but returns pdf/scan_not_built.
+option(QUIREWISE_PDF_BUILD_SCAN
+       "Build optional Gray8 PDF scan deskew using ImgProc and Vision" OFF)
+set(QUIREWISE_IMGPROC_SOURCE_DIR "" CACHE PATH
+    "quirewise-imgproc source tree used when QUIREWISE_PDF_BUILD_SCAN is ON")
+set(QUIREWISE_VISION_SOURCE_DIR "" CACHE PATH
+    "quirewise-vision source tree used when QUIREWISE_PDF_BUILD_SCAN is ON")
+if(QUIREWISE_PDF_BUILD_SCAN AND NOT QUIREWISE_PDF_BUILD_EDIT)
+    message(FATAL_ERROR
+        "QUIREWISE_PDF_BUILD_SCAN requires QUIREWISE_PDF_BUILD_EDIT=ON")
+endif()
 # Optional M4 A1 on-demand positioned-text page project (Quirewise::PdfPaged).
 # Off by default: the default library, installed headers, exports and ABI stay
 # exactly as before.
@@ -214,6 +226,31 @@ if(QUIREWISE_PDF_USE_LAYOUT)
             unset(BUILD_TESTING)
         else()
             find_package(QuirewiseLayout CONFIG REQUIRED)
+        endif()
+    endif()
+endif()
+
+# ALG3 L2 scan deskew: PDF remains buildable without ImgProc/Vision; the
+# optional feature adds them explicitly.  Only pdf_edit_scan.c uses them.
+if(QUIREWISE_PDF_BUILD_SCAN)
+    if(NOT TARGET Quirewise::Imgproc)
+        if(QUIREWISE_IMGPROC_SOURCE_DIR)
+            set(BUILD_TESTING OFF)
+            add_subdirectory("${QUIREWISE_IMGPROC_SOURCE_DIR}"
+                             "${CMAKE_CURRENT_BINARY_DIR}/quirewise-imgproc")
+            unset(BUILD_TESTING)
+        else()
+            find_package(QuirewiseImgproc 0.1 CONFIG REQUIRED)
+        endif()
+    endif()
+    if(NOT TARGET Quirewise::Vision)
+        if(QUIREWISE_VISION_SOURCE_DIR)
+            set(BUILD_TESTING OFF)
+            add_subdirectory("${QUIREWISE_VISION_SOURCE_DIR}"
+                             "${CMAKE_CURRENT_BINARY_DIR}/quirewise-vision")
+            unset(BUILD_TESTING)
+        else()
+            find_package(QuirewiseVision 0.1 CONFIG REQUIRED)
         endif()
     endif()
 endif()
@@ -434,8 +471,16 @@ if(QUIREWISE_PDF_BUILD_EDIT)
     # Like PdfIr, the editing model uses package-private parser/serializer
     # internals, so it is compiled into the PDF library when enabled. The
     # opt-in interface target links the PDF library and exposes pdf_edit.h.
-    target_sources(quirewise_pdf PRIVATE src/pdf_edit.c src/pdf_edit_text.c)
+    target_sources(quirewise_pdf PRIVATE src/pdf_edit.c src/pdf_edit_state.c
+        src/pdf_edit_replace.c src/pdf_edit_image8.c src/pdf_edit_ctm.c
+        src/pdf_edit_delete.c src/pdf_edit_project.c src/pdf_edit_text.c
+        src/pdf_edit_scan.c src/pdf_edit_scan_geom.c src/pdf_edit_indexed.c)
     target_compile_definitions(quirewise_pdf PRIVATE QW_PDF_EDIT_ENABLED=1)
+    if(QUIREWISE_PDF_BUILD_SCAN)
+        target_link_libraries(quirewise_pdf PRIVATE Quirewise::Imgproc
+            Quirewise::Vision)
+        target_compile_definitions(quirewise_pdf PRIVATE QW_PDF_SCAN_ENABLED=1)
+    endif()
     add_library(quirewise_pdf_edit INTERFACE)
     add_library(Quirewise::PdfEdit ALIAS quirewise_pdf_edit)
     set_target_properties(quirewise_pdf_edit PROPERTIES EXPORT_NAME PdfEdit)
@@ -541,6 +586,12 @@ if(QUIREWISE_PDF_USE_LAYOUT)
 else()
     set(QW_PDF_LAYOUT_FIND_DEPENDENCY "")
 endif()
+if(QUIREWISE_PDF_BUILD_SCAN)
+    set(QW_PDF_SCAN_FIND_DEPENDENCY
+        "find_dependency(QuirewiseImgproc 0.1 CONFIG)\nfind_dependency(QuirewiseVision 0.1 CONFIG)")
+else()
+    set(QW_PDF_SCAN_FIND_DEPENDENCY "")
+endif()
 configure_package_config_file(
     cmake/QuirewisePdfConfig.cmake.in
     "${CMAKE_CURRENT_BINARY_DIR}/QuirewisePdfConfig.cmake"
@@ -620,7 +671,9 @@ if(BUILD_TESTING)
     endif()
 
     if(QUIREWISE_PDF_BUILD_EDIT)
-        add_executable(quirewise_pdf_edit_test tests/pdf_edit_test.c)
+        add_executable(quirewise_pdf_edit_test tests/pdf_edit_test.c
+            tests/pdf_edit_test_support.c tests/pdf_edit_test_ext.c
+            tests/pdf_edit_test_rotate.c)
         target_compile_features(quirewise_pdf_edit_test PRIVATE c_std_11)
         target_link_libraries(quirewise_pdf_edit_test PRIVATE Quirewise::PdfEdit)
         target_compile_definitions(quirewise_pdf_edit_test PRIVATE
@@ -666,6 +719,130 @@ if(BUILD_TESTING)
             QW_PDF_EDIT_TEXT_RFC="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/real/pdf/rfc2616.pdf")
         add_test(NAME quirewise_pdf_edit_project
             COMMAND quirewise_pdf_edit_project_test)
+
+        add_executable(quirewise_pdf_edit_alpha_test
+            tests/pdf_edit_alpha_test.c)
+        target_compile_features(quirewise_pdf_edit_alpha_test PRIVATE c_std_11)
+        target_link_libraries(quirewise_pdf_edit_alpha_test
+            PRIVATE Quirewise::PdfEdit)
+        target_compile_definitions(quirewise_pdf_edit_alpha_test PRIVATE
+            QW_PDF_EDIT_ALPHA_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit/rgb-and-gray.pdf")
+        add_test(NAME quirewise_pdf_edit_alpha
+            COMMAND quirewise_pdf_edit_alpha_test)
+
+        add_executable(quirewise_pdf_edit_gray_alpha_test
+            tests/pdf_edit_gray_alpha_test.c)
+        target_compile_features(quirewise_pdf_edit_gray_alpha_test PRIVATE c_std_11)
+        target_link_libraries(quirewise_pdf_edit_gray_alpha_test
+            PRIVATE Quirewise::PdfEdit)
+        target_compile_definitions(quirewise_pdf_edit_gray_alpha_test PRIVATE
+            QW_PDF_EDIT_GRAY_ALPHA_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit/rgb-and-gray.pdf")
+        add_test(NAME quirewise_pdf_edit_gray_alpha
+            COMMAND quirewise_pdf_edit_gray_alpha_test)
+
+        add_executable(quirewise_pdf_edit_scan_eligibility_test
+            tests/pdf_edit_scan_eligibility_test.c)
+        target_compile_features(quirewise_pdf_edit_scan_eligibility_test PRIVATE c_std_11)
+        target_link_libraries(quirewise_pdf_edit_scan_eligibility_test
+            PRIVATE Quirewise::PdfEdit)
+        target_compile_definitions(quirewise_pdf_edit_scan_eligibility_test PRIVATE
+            QW_PDF_EDIT_SCAN_GRAY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit/scan-gray.pdf"
+            QW_PDF_EDIT_SCAN_RGB_GRAY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit/rgb-and-gray.pdf")
+        add_test(NAME quirewise_pdf_edit_scan_eligibility
+            COMMAND quirewise_pdf_edit_scan_eligibility_test)
+
+        if(QUIREWISE_PDF_BUILD_SCAN)
+            add_executable(quirewise_pdf_edit_scan_deskew_test
+                tests/pdf_edit_scan_deskew_test.c)
+            target_compile_features(quirewise_pdf_edit_scan_deskew_test PRIVATE c_std_11)
+            target_link_libraries(quirewise_pdf_edit_scan_deskew_test
+                PRIVATE Quirewise::PdfEdit)
+            target_compile_definitions(quirewise_pdf_edit_scan_deskew_test PRIVATE
+                QW_PDF_EDIT_SCAN_SKEW="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit/scan-skew-gray.pdf"
+                QW_PDF_EDIT_SCAN_BLANK="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit/scan-blank-gray.pdf"
+                QW_PDF_EDIT_SCAN_RGB="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit/scan-rgb.pdf"
+                QW_PDF_EDIT_SCAN_RGB_GRAY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit/rgb-and-gray.pdf")
+            add_test(NAME quirewise_pdf_edit_scan_deskew
+                COMMAND quirewise_pdf_edit_scan_deskew_test)
+
+            add_executable(quirewise_pdf_edit_scan_expanded_test
+                tests/pdf_edit_scan_expanded_test.c)
+            target_compile_features(quirewise_pdf_edit_scan_expanded_test PRIVATE c_std_11)
+            target_link_libraries(quirewise_pdf_edit_scan_expanded_test
+                PRIVATE Quirewise::PdfEdit)
+            target_compile_definitions(quirewise_pdf_edit_scan_expanded_test PRIVATE
+                QW_PDF_EDIT_EXPANDED_SKEW="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit/scan-skew-gray.pdf"
+                QW_PDF_EDIT_EXPANDED_BLANK="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit/scan-blank-gray.pdf"
+                QW_PDF_EDIT_EXPANDED_RGB="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit/scan-rgb.pdf"
+                QW_PDF_EDIT_EXPANDED_RGB_GRAY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit/rgb-and-gray.pdf")
+            add_test(NAME quirewise_pdf_edit_scan_expanded
+                COMMAND quirewise_pdf_edit_scan_expanded_test)
+
+            include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/scan_tests.cmake")
+        else()
+            add_executable(quirewise_pdf_edit_scan_not_built_test
+                tests/pdf_edit_scan_not_built_test.c)
+            target_compile_features(quirewise_pdf_edit_scan_not_built_test PRIVATE c_std_11)
+            target_link_libraries(quirewise_pdf_edit_scan_not_built_test
+                PRIVATE Quirewise::PdfEdit)
+            target_compile_definitions(quirewise_pdf_edit_scan_not_built_test PRIVATE
+                QW_PDF_EDIT_SCAN_GRAY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit/scan-gray.pdf")
+            add_test(NAME quirewise_pdf_edit_scan_not_built
+                COMMAND quirewise_pdf_edit_scan_not_built_test)
+        endif()
+
+        add_executable(quirewise_pdf_edit_jpeg_test
+            tests/pdf_edit_jpeg_test.c)
+        target_compile_features(quirewise_pdf_edit_jpeg_test PRIVATE c_std_11)
+        target_link_libraries(quirewise_pdf_edit_jpeg_test
+            PRIVATE Quirewise::PdfEdit)
+        target_compile_definitions(quirewise_pdf_edit_jpeg_test PRIVATE
+            QW_PDF_EDIT_JPEG_RGB="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/image-jpeg.pdf"
+            QW_PDF_EDIT_JPEG_SHARED="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit/two-pages-shared.pdf"
+            QW_PDF_EDIT_JPEG_SCAN_GRAY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit/scan-gray.pdf"
+            QW_PDF_EDIT_JPEG_RGB_GRAY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit/rgb-and-gray.pdf"
+            QW_PDF_EDIT_JPEG_NESTED="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit/unsupported-and-nested.pdf")
+        add_test(NAME quirewise_pdf_edit_jpeg
+            COMMAND quirewise_pdf_edit_jpeg_test)
+        add_executable(quirewise_pdf_edit_image_flags_test tests/pdf_edit_image_flags_test.c)
+        target_compile_features(quirewise_pdf_edit_image_flags_test PRIVATE c_std_11)
+        target_link_libraries(quirewise_pdf_edit_image_flags_test PRIVATE Quirewise::PdfEdit)
+        target_compile_definitions(quirewise_pdf_edit_image_flags_test PRIVATE
+            QW_PDF_EDIT_FLAGS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit"
+            QW_PDF_EDIT_FLAG_FLIPPED="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit/flipped-draw.pdf"
+            QW_PDF_EDIT_FLAG_RGB_GRAY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit/rgb-and-gray.pdf")
+        if(QUIREWISE_PDF_BUILD_SCAN)
+            target_compile_definitions(quirewise_pdf_edit_image_flags_test PRIVATE QW_PDF_EDIT_FLAGS_SCAN=1)
+        endif()
+        add_test(NAME quirewise_pdf_edit_image_flags COMMAND quirewise_pdf_edit_image_flags_test)
+
+        add_executable(quirewise_pdf_edit_scan_reframe_test
+            tests/pdf_edit_scan_reframe_test.c)
+        target_compile_features(quirewise_pdf_edit_scan_reframe_test PRIVATE c_std_11)
+        target_link_libraries(quirewise_pdf_edit_scan_reframe_test
+            PRIVATE Quirewise::PdfEdit)
+        target_compile_definitions(quirewise_pdf_edit_scan_reframe_test PRIVATE
+            QW_PDF_EDIT_REFRAME_INHERITED="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit/reframe-inherited-crop.pdf"
+            QW_PDF_EDIT_REFRAME_CROP_ONLY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit/reframe-crop-only.pdf"
+            QW_PDF_EDIT_REFRAME_RGB_GRAY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit/rgb-and-gray.pdf")
+        if(QUIREWISE_PDF_BUILD_SCAN)
+            target_compile_definitions(quirewise_pdf_edit_scan_reframe_test PRIVATE
+                QW_PDF_EDIT_REFRAME_SCAN=1
+                QW_PDF_EDIT_REFRAME_SKEW="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit/scan-skew-gray.pdf")
+        endif()
+        add_test(NAME quirewise_pdf_edit_scan_reframe
+            COMMAND quirewise_pdf_edit_scan_reframe_test)
+
+        add_executable(quirewise_pdf_edit_resize_test
+            tests/pdf_edit_resize_test.c)
+        target_compile_features(quirewise_pdf_edit_resize_test PRIVATE c_std_11)
+        target_link_libraries(quirewise_pdf_edit_resize_test
+            PRIVATE Quirewise::PdfEdit)
+        target_compile_definitions(quirewise_pdf_edit_resize_test PRIVATE
+            QW_PDF_EDIT_RESIZE_SKEW="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit/scan-skew-gray.pdf"
+            QW_PDF_EDIT_RESIZE_RGB_GRAY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/edit/rgb-and-gray.pdf")
+        add_test(NAME quirewise_pdf_edit_resize
+            COMMAND quirewise_pdf_edit_resize_test)
     endif()
 
     add_executable(quirewise_pdf_test tests/pdf_test.c)
@@ -1143,11 +1320,32 @@ if(QUIREWISE_BUILD_SHARED)
                 "    qw_pdf_edit_open_project\n"
                 "    qw_pdf_edit_page_count\n"
                 "    qw_pdf_edit_page_draw_count\n"
+                "    qw_pdf_edit_page_rotate\n"
                 "    qw_pdf_edit_read_pixels\n"
                 "    qw_pdf_edit_redo\n"
                 "    qw_pdf_edit_replace_all_rgba8\n"
+                "    qw_pdf_edit_replace_draw_image8\n"
                 "    qw_pdf_edit_replace_draw_rgba8\n"
+                "    qw_pdf_edit_replace_draw_rgba8_alpha\n"
+                "    qw_pdf_edit_replace_draw_gray8_alpha\n"
+                "    qw_pdf_edit_replace_draw_gray8_alpha_resized\n"
+                "    qw_pdf_edit_rotate_draw\n"
                 "    qw_pdf_edit_save_project\n"
+                "    qw_pdf_edit_scan_apply\n"
+                "    qw_pdf_edit_scan_apply_expanded\n"
+                "    qw_pdf_edit_scan_apply_crop\n"
+                "    qw_pdf_edit_scan_apply_dewarp\n"
+                "    qw_pdf_edit_scan_apply_perspective\n"
+                "    qw_pdf_edit_scan_detect\n"
+                "    qw_pdf_edit_scan_detect_quad\n"
+                "    qw_pdf_edit_scan_eligibility\n"
+                "    qw_pdf_edit_scan_preview\n"
+                "    qw_pdf_edit_scan_preview_crop\n"
+                "    qw_pdf_edit_scan_preview_dewarp\n"
+                "    qw_pdf_edit_scan_preview_expanded\n"
+                "    qw_pdf_edit_scan_preview_perspective\n"
+                "    qw_pdf_edit_scan_reframe_expanded\n"
+                "    qw_pdf_edit_scan_preview_destroy\n"
                 "    qw_pdf_edit_set_history_limit\n"
                 "    qw_pdf_edit_text_font_map\n"
                 "    qw_pdf_edit_text_locate\n"
@@ -1219,11 +1417,32 @@ if(QUIREWISE_BUILD_SHARED)
                 "    qw_pdf_edit_open_project;\n"
                 "    qw_pdf_edit_page_count;\n"
                 "    qw_pdf_edit_page_draw_count;\n"
+                "    qw_pdf_edit_page_rotate;\n"
                 "    qw_pdf_edit_read_pixels;\n"
                 "    qw_pdf_edit_redo;\n"
                 "    qw_pdf_edit_replace_all_rgba8;\n"
+                "    qw_pdf_edit_replace_draw_image8;\n"
                 "    qw_pdf_edit_replace_draw_rgba8;\n"
+                "    qw_pdf_edit_replace_draw_rgba8_alpha;\n"
+                "    qw_pdf_edit_replace_draw_gray8_alpha;\n"
+                "    qw_pdf_edit_replace_draw_gray8_alpha_resized;\n"
+                "    qw_pdf_edit_rotate_draw;\n"
                 "    qw_pdf_edit_save_project;\n"
+                "    qw_pdf_edit_scan_apply;\n"
+                "    qw_pdf_edit_scan_apply_expanded;\n"
+                "    qw_pdf_edit_scan_apply_crop;\n"
+                "    qw_pdf_edit_scan_apply_dewarp;\n"
+                "    qw_pdf_edit_scan_apply_perspective;\n"
+                "    qw_pdf_edit_scan_detect;\n"
+                "    qw_pdf_edit_scan_detect_quad;\n"
+                "    qw_pdf_edit_scan_eligibility;\n"
+                "    qw_pdf_edit_scan_preview;\n"
+                "    qw_pdf_edit_scan_preview_crop;\n"
+                "    qw_pdf_edit_scan_preview_dewarp;\n"
+                "    qw_pdf_edit_scan_preview_expanded;\n"
+                "    qw_pdf_edit_scan_preview_perspective;\n"
+                "    qw_pdf_edit_scan_reframe_expanded;\n"
+                "    qw_pdf_edit_scan_preview_destroy;\n"
                 "    qw_pdf_edit_set_history_limit;\n"
                 "    qw_pdf_edit_text_font_map;\n"
                 "    qw_pdf_edit_text_locate;\n"

@@ -619,14 +619,12 @@ static int qw_pdfc_stream(QwPdfcState *state, size_t doc_index,
     size_t size = 0u;
     size_t i;
     int status;
-    int fresh;
     if (document == NULL) {
         return QW_STATUS_ERR_INTERNAL;
     }
     if (document->crypt.active) {
         return QW_STATUS_ERR_SECURITY;
     }
-    fresh = stream->stream_offset == 0u && stream->stream_decoded;
     status = qw_pdfc_stream_bytes(state, document, stream, &data, &size);
     if (status != QW_STATUS_OK) {
         return status;
@@ -637,10 +635,9 @@ static int qw_pdfc_stream(QwPdfcState *state, size_t doc_index,
         if (key != NULL && strcmp(key, "Length") == 0) {
             continue;
         }
-        if (fresh && key != NULL &&
-            (strcmp(key, "Filter") == 0 || strcmp(key, "DecodeParms") == 0)) {
-            continue;
-        }
+        /* In-memory streams keep their explicit Filter (for example the
+         * DCTDecode stream written by image8 JPEG encoding); unfiltered
+         * image/content streams simply carry no Filter entry. */
         status = qw_pdfc_puts(out, "\n");
         if (status == QW_STATUS_OK) {
             status = qw_pdfc_put_name(out, key);

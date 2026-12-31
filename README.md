@@ -228,10 +228,13 @@ model into the PDF library and installs `include/quirewise/pdf/pdf_edit.h` plus
 the `Quirewise::PdfEdit` interface target (linking `Quirewise::Pdf`). With the
 option off, the default library's public headers, exported symbols and ABI are
 unchanged (still 142 exported `qw_pdf_*` symbols in a shared build, and
-`pdf_edit.h` is not installed); turning it on adds thirty `qw_pdf_edit_*`
+`pdf_edit.h` is not installed); turning it on adds fifty-one `qw_pdf_edit_*`
 exports (ten image-edit D1 symbols, nine text-provenance D2 symbols, nine
-replace/delete/history D3A symbols and two D3B project save/open symbols; 172
-`qw_pdf_*` total).
+replace/delete/history D3A symbols, two D3B project save/open symbols, two
+ALG3 rotation symbols, two Gray alpha/resize symbols, one RGBA alpha symbol,
+one image8 rewrite symbol and fifteen scan symbols (eligibility, Gray/RGB
+detect/preview/apply, expanded canvas, page-box reframe, quad perspective,
+column dewarp and rectangle crop); 193 `qw_pdf_*` total).
 
 ```c
 #include "quirewise/pdf/pdf_edit.h"
@@ -261,10 +264,81 @@ colour space, and sharing counts by image object number (draws and distinct
 pages). Form XObject contents are not recursed into, inline images (`BI..EI`)
 are skipped and non-image/missing `Do` operands are ignored. `read_pixels()`
 returns tight 8-bit DeviceRGB or DeviceGray samples for supported images;
-complex images (DCT/JPX/CCITT, masks, `/Decode`, non-8-bit, other colour
-spaces) remain enumerated with `editable == 0` and a concrete
-`unsupported_reason`, and editing/reading them returns
-`pdf/edit_image_unsupported` without changing the editor.
+DCTDecode (JPEG) images whose declared colour space is DeviceGray or
+DeviceRGB, /BitsPerComponent 8, with no `/SMask`, `/Mask` or `/Decode` and
+whose filter chain is zero or more supported lossless wrappers followed by
+DCTDecode are editable: `read_pixels()` strips the wrapper stages and decodes
+the JPEG payload through the standalone quirewise-jpeg package
+(`qwjpeg_decode_image`), and a structurally editable DCT image whose payload
+is invalid or whose decoded shape disagrees with the dictionary fails with
+`pdf/edit_decode_failed`.  1/2/4-bit DeviceGray images are also editable as an
+expanded 8-bit Gray view: packed rows are unpacked (MSB first, byte-aligned
+rows) and samples scale linearly onto 0..255 (1-bit 0/255, 2-bit
+0/85/170/255, 4-bit multiples of 17).  The draw descriptor reports
+`bits_per_component = 8`, `components = 1`; the original packed stream is
+untouched until a replacement commits an 8-bit image.
+
+`CCITTFaxDecode` (CCF) is also editable as a 1-bit DeviceGray source: the
+filter may be the final stage after supported lossless wrappers, the image
+must be `/ColorSpace /DeviceGray /BitsPerComponent 1` without `/ImageMask`,
+`/SMask`, `/Mask` or `/Decode`, and `/DecodeParms` are mapped to the public
+quirewise-ccitt package: `/K` selects Group 4 (`K < 0`), Group 3
+one-dimensional (`K == 0`, the default) or Group 3 two-dimensional (`K > 0`);
+`/Columns` (default: the image width) must equal the image width; `/Rows`
+(default 0, the image height) must be 0 or the image height; `/EndOfLine` is
+tolerated; `/BlackIs1` true/false is accepted without flipping the editor's
+view; `/EncodedByteAlign true` and `/DamagedRowsBeforeError > 0` are rejected
+with their own unsupported reasons.  The decoded bits are treated as ink
+(1 = black) and the image is presented as the expanded 8-bit Gray view
+(ink 0, paper 255), matching the IR CCITT decoder; `/ImageMask` stencils
+remain non-editable.  Fixtures `scan-ccitt-{g4,g3-1d,g3-2d,g4-flate}-gray.pdf`
+and the reject corpus `scan-reject-ccitt-{align,damaged,columns,imagemask}.pdf`
+pin the mapping; writes are conventional 8-bit Gray replacements (no CCITT
+re-encoding) and undo restores the CCITT baseline bytes.
+
+`/Indexed` images (1/2/4/8-bit samples) whose `/ColorSpace` is
+`[/Indexed /DeviceRGB hival lookup]` with a valid PLTE lookup (string or
+stream) and no sample index above `hival` are editable as an expanded 8-bit
+RGB view: the packed 1/2/4-bit index rows (MSB first, byte-aligned rows) or
+8-bit index samples are looked up in the `4*(hival+1)`-byte palette and
+expanded to RGB24; reads, replacements, image8, and every scan consumer use
+that RGB view.  Draw descriptors report `editable=1`,
+`bits_per_component=8`, `components=3`; writes are conventional 8-bit
+DeviceRGB images (image8 event 13; the R2 wrapper when dimensions change) and
+undo restores the packed Indexed baseline bytes.  `/ImageMask`, `/SMask`,
+`/Mask`, `/Decode`, DCT/JPX/CCITT/JBIG2 filters, non-DeviceRGB base colour
+spaces, 16-bit samples, missing/short/undecodable PLTE and any index above
+`hival` keep the rejection contract (`editable=0` with a concrete
+`unsupported_reason`).  PDF Indexed palettes have no alpha channel of their
+own: palette transparency expressed by `/SMask` or `/Mask` is therefore
+rejected.  Fixtures `scan-indexed-gray{1,2,4,8}.pdf`,
+`scan-indexed-rgb8-flate.pdf` (PLTE as a Flate stream, image samples Flate)
+and rejects `scan-reject-indexed-{noplte,shortplte,graybase,smask,decode,dct,16bit}.pdf`
+plus the historical `scan-reject-indexed.pdf` (indices above hival) pin this
+matrix.
+
+Other complex images (JPX/JBIG2, masks, `/Decode`, 16-bit samples, low-bit
+non-Gray colour, ICC/CMYK colour spaces, Indexed outside the RGB-PLTE rule,
+CCITT outside the 1-bit DeviceGray rule) remain enumerated with
+`editable == 0` and a concrete `unsupported_reason`, and editing/reading them
+returns `pdf/edit_image_unsupported` without changing the editor.
+
+`qw_pdf_edit_replace_draw_image8()` replaces one direct draw with opaque 8-bit
+DeviceGray or DeviceRGB samples.  `encoding == LOSSLESS` writes the existing
+unfiltered image representation; `encoding == JPEG` is an explicitly lossy
+operation: it is rejected with `pdf/edit_lossy_not_allowed`
+(QW_STATUS_ERR_UNSUPPORTED) unless `allow_lossy != 0`, and when allowed it
+encodes a baseline JFIF JPEG at the JPEG package's fixed quality 85 through
+`qwjpeg_encode_rgb8` (literally `/Filter /DCTDecode` in the written image
+stream, which the compose writer now preserves for in-memory streams).  The
+selected draw is copy-on-write isolated like every other replacement: the old
+image object and every other shared draw/page reference stay untouched; a
+target carrying an existing `/SMask` is accepted and replaced by the opaque
+image (the old SMask no longer applies to the target).  One history revision
+and journal event 13 are recorded; undo/redo and project replay reproduce the
+replacement (JPEG encoding is deterministic for identical samples).  Encoder
+failures report `pdf/edit_encode_failed` and all failures leave the editor,
+the original image and output unchanged.
 
 `qw_pdf_edit_grayscale()` edits one draw with the integer formula
 `(77*R + 150*G + 29*B + 128) >> 8` for DeviceRGB and preserves DeviceGray
@@ -289,6 +363,31 @@ fresh same-length name exists (all candidates occupied, or a decoded token
 name longer than 159 characters), the COW edit rejects before any mutation
 with `pdf/edit_resource_name_unavailable`; it never falls back to a different
 length and never shifts content bytes or text-source offsets.
+
+`qw_pdf_edit_page_rotate(edit, page_index, degrees, report)` rotates one page
+clockwise by a multiple of 90 degrees (negative and >= 360 values are
+normalized). The current effective `/Rotate`, including a value inherited from
+the page tree, is combined with the delta and written as an explicit `/Rotate`
+on a clone of that page dictionary only. `/Contents`, `/Resources`, image
+streams, page boxes and `/UserUnit` are shared without change, so the page is
+not rasterized and no image is re-encoded; other pages are untouched. The
+rotation is one undoable revision (undo restores the previous page dictionary,
+including inherited rotation without an explicit entry) and is replayed when a
+saved project is reopened. Draw ids, enumeration order and content offsets are
+preserved.
+
+`qw_pdf_edit_rotate_draw(edit, instance_id, degrees, out_change, report)`
+rotates one drawn image instance clockwise about the center of its placed quad
+by a multiple of 90 degrees. A copy-on-write clone of the content stream
+wrapping that draw's `/Name Do` as `q <matrix> cm /Name Do Q` carries a
+rotation-about-(0.5,0.5) matrix; when the CTM at the `Do` has a negative
+determinant (a mirrored placement) the local matrix is reversed so the visual
+rotation stays clockwise. The image XObject and its compressed stream are not
+decoded or re-encoded, resources and clipping operators stay unchanged, and
+other draws/pages are untouched. The stable slot registry is stored in each
+history revision and migrates to the shifted token offsets, so instance ids
+survive the rotation, later edits, undo/redo and project save/reopen; image
+sharing counts and resource names are preserved.
 
 `qw_pdf_edit_write()` serializes the whole document deterministically through
 the package's object-level writer (renumbering all reachable objects) into one
@@ -387,6 +486,153 @@ and no JPEG is created: the new image is an unfiltered 8-bit DeviceRGB XObject
 a fresh same-length resource name; the old image object, unselected draws/pages
 and all text/font bytes stay intact.
 
+`qw_pdf_edit_replace_draw_rgba8_alpha()` accepts any alpha: opaque blocks
+behave as above; non-opaque blocks create a DeviceRGB image plus an unfiltered
+8-bit DeviceGray `/SMask` from the straight alpha bytes, keep the same
+dimension/same-length resource-name/COW rules, and record journal event 10 for
+undo/redo/project replay.  Existing `/SMask` target images are accepted by the
+alpha API (complete new RGB+alpha supplied by the caller; opaque input removes
+the SMask); the old APIs still reject them.  Colour-space/codec/CTM/compression
+coverage is still open.
+
+`qw_pdf_edit_replace_draw_gray8_alpha()` is the Gray-preserving counterpart:
+it writes unfiltered DeviceGray plus an optional DeviceGray `/SMask` and
+records journal event 11 (gray bytes, optionally followed by alpha bytes), so
+Gray targets stay DeviceGray through undo/redo/project replay.
+
+`qw_pdf_edit_scan_eligibility()` is the read-only S0 scan foundation: it
+classifies a page via the page-analysis module and returns `scan.eligible`
+or a stable rejection reason for the conservative IMAGE_ONLY / covering-image
+/ no visible text / no annotations / single editable direct-draw policy.
+Scan preview/confirm/apply and dimension/CTM rewriting are not implemented
+yet.
+
+With `QUIREWISE_PDF_BUILD_SCAN=ON` (which requires `BUILD_EDIT` and links the
+standalone ImgProc/Vision packages), the scan deskew S0 surface (8-bit
+DeviceGray and DeviceRGB targets) is:
+
+- `qw_pdf_edit_scan_detect()` — eligibility + Vision skew estimate
+  (`qwv_estimate_skew`) on the single editable DeviceGray or DeviceRGB draw
+  (for RGB a per-pixel 8-bit luminance proxy `(77*R + 150*G + 29*B + 128) >> 8`
+  feeds the single-channel Vision view); read-only;
+- `qw_pdf_edit_scan_preview()` — ImgProc `qwimg_scan_rotate_u8` bilinear
+  rotation with fill 255 and center crop back to the source pixel dimensions,
+  returning malloc-owned pixels and the rotated/crop geometry without
+  changing the PDF (`width*height` Gray bytes or `width*height*3` RGB bytes;
+  RGB rotates each channel independently with the same parameters, then
+  interleaves); `qw_pdf_edit_scan_preview_destroy()` frees it;
+- `qw_pdf_edit_scan_apply()` — commits exactly one
+  `qw_pdf_edit_replace_draw_gray8_alpha()` edit (alpha NULL, same dimensions,
+  journal event 11); a DeviceRGB draw commits one lossless
+  `qw_pdf_edit_replace_draw_image8()` replacement instead (journal event 13);
+  both participate in undo/redo/project replay.
+
+Low-confidence or absent detection, ineligible pages, unsupported-colour draws and
+budget/cleanup failures never modify the editor.  This S0 slice keeps the
+source pixel size and does not rewrite CTM/page dimensions, does not flatten
+mixed pages, and does not yet cover /SMask targets, ICCBased/DeviceCMYK
+colour spaces, 16-bit samples, Indexed outside the RGB-PLTE rule, CCITT
+outside 1-bit DeviceGray, or codec (JPX/JBIG2) scan imagery.
+
+Scan targets are the edit model's readable draws: 8-bit DeviceGray/DeviceRGB
+with a lossless wrapper chain or a final DCTDecode (JPEG) or CCITTFaxDecode
+(1-bit DeviceGray, G4/G3 1D/G3 2D via the public ccitt package) stage, plus
+1/2/4-bit DeviceGray sources expanded to 8-bit Gray and 1/2/4/8-bit Indexed
+RGB-PLTE sources expanded to 8-bit RGB (fixtures `scan-lowbit-gray{1,2,4,4-flate}.pdf`,
+`scan-indexed-gray{1,2,4,8}.pdf`, `scan-indexed-rgb8-flate.pdf`,
+`scan-ccitt-{g4,g3-1d,g3-2d,g4-flate}-gray.pdf`; the applied replacement is a
+conventional 8-bit Gray/RGB image and undo restores the packed/Indexed/CCITT
+baseline).  DCT scan fixtures (`scan-skew-dct-gray/rgb.pdf`) cover
+detect/preview/apply/undo end to end.  SMask/Mask/`/Decode` targets, 16-bit
+gray, non-Gray low-bit colour, Indexed outside the RGB-PLTE rule, ICCBased,
+DeviceCMYK, CCITT outside 1-bit DeviceGray and JPX/JBIG2 payloads remain
+non-editable: eligibility
+reports `scan.draw_unsupported`, preview/apply reject with
+`pdf/scan_not_eligible` and leave the editor/history/bytes unchanged (corpus
+`scan-reject-*.pdf`).  Scan apply always writes lossless unfiltered samples;
+lossy re-encoding is only available through an explicit
+`qw_pdf_edit_replace_draw_image8()` JPEG request with `allow_lossy`.
+A scan build without the feature keeps the API symbols but returns
+`pdf/scan_not_built`.
+
+Capture-correction applicability: implemented PDF corrections are the S0
+centre crop (`scan_preview`), the expanded rotated canvas
+(`scan_preview_expanded`), the page-box reframe (`scan_reframe_expanded`),
+document-quad perspective rectification (`scan_detect_quad`,
+`scan_preview_perspective`, `scan_apply_perspective`), column dewarp
+(`scan_preview_dewarp`, `scan_apply_dewarp`) and an arbitrary rectangle crop
+(`scan_preview_crop`, `scan_apply_crop`).  Perspective uses Vision
+`qwv_detect_document_quad` (default `QwvQuadParams`) followed by ImgProc
+`qwimg_scan_perspective_u8` with the returned canonical-rect -> source
+homography (bilinear, CONTINUOUS, fill 255); dewarp uses Vision
+`qwv_estimate_dewarp` (default `QwvDewarpParams`) followed by ImgProc
+`qwimg_scan_remap_columns_u8` (same dimensions; source y = y + shift[x]).
+Vision only estimates: preview/apply are refused with
+`pdf/scan_quad_low_confidence` / `pdf/scan_quad_not_detected` or
+`pdf/scan_dewarp_low_confidence` / `pdf/scan_dewarp_not_detected` unless
+`state == QWV_DETECTION_FOUND` (Vision `THRESHOLDS.md` gate); a non-FOUND
+result is never applied and never deletes a page.  Such correction is
+applicable only to IMAGE_ONLY single-editable-raster pages (8-bit Gray/RGB;
+RGB is rectified per channel); pages with vector text, annotations or
+multiple draws are refused at eligibility and preview/apply return
+`pdf/scan_not_eligible` without changing editor, history or bytes - there is
+no flattening, lossy re-encode or silent fallback.  Apply commits one lossless
+replacement (Gray event 11, RGB image8 event 13; R2 centred wrapper when
+dimensions change); crop bounds errors use `pdf/scan_crop_out_of_range`.
+
+`qw_pdf_edit_replace_draw_gray8_alpha_resized()` is the R2 dimension-changing
+Gray replacement.  It shares the Gray/SMask and event 11 rules with the
+same-size API, but when the new pixel dimensions differ it wraps only the
+target `/Name Do` with a scale-about-centre matrix
+(`q sx 0 0 sy (1-sx)/2 (1-sy)/2 cm /name Do Q`), preserving the original
+page-space pixel scale and placement centre without touching page boxes,
+`/Rotate`, resources or other draws.  Draw-slot offsets migrate across the
+wrapper and event 11 stores the new dimensions/payload for deterministic
+undo/redo/project replay; old readers fail closed on the resized replay.
+The original scan S0 preview/apply API still center-crops to the source
+dimensions; /SMask and codec scan targets remain open.  The explicit page-box
+expansion companion is `qw_pdf_edit_scan_reframe_expanded()` below.
+
+`qw_pdf_edit_scan_preview_expanded()` / `qw_pdf_edit_scan_apply_expanded()`
+are the expanded-canvas variants: preview returns the complete rotated canvas
+(no crop; Gray or RGB layout), and apply writes it through the R2 resized
+Gray or lossless image8 API with a draw-local centered scale wrapper.  The
+original page boxes, `/Rotate` and
+`/UserUnit` stay unchanged, so display is still clipped by the page frame
+when the rotated canvas is larger; /SMask and codec scan targets
+remain open.
+
+`qw_pdf_edit_scan_reframe_expanded()` is the page-box companion of the
+expanded-canvas apply: it expands the effective `/MediaBox` (and an explicit
+or inherited `/CropBox`) so the complete placed rectangle of the single
+eligible direct image draw fits the page frame.  The placed rectangle is the
+image unit square through the full CTM at the draw, including the R2 centred
+scale wrapper and any user `q`/`Q`/`cm` state resolved from the current page
+content; `/Rotate` and `/UserUnit` are untouched.  It uses the same scan
+eligibility gate (no flattening of text/vector pages), commits at most one
+history revision and journal event 12 (page index, flags and the two explicit
+boxes; older readers fail closed on the unknown event).  A placed rectangle
+that already fits is a no-op (`scan.reframe_unchanged`, no revision/event); a page
+without a CropBox keeps the implicit default (CropBox = MediaBox) and gets only
+the grown MediaBox.  The geometry-only API is also available when
+`QUIREWISE_PDF_BUILD_SCAN=OFF`.
+
+Orientation and interpolation semantics: `read_pixels()` and every
+replacement work in the image XObject's own top-down row order.  Orientation
+is placement-driven (`/Contents` CTM, page `/Rotate`, `rotate_draw`, scan
+per-channel rotation); no implicit EXIF rotation (JPEG APP markers are
+ignored for PDF image XObjects) or `/Decode` flip is applied, and `/Decode`
+arrays stay non-editable.  A target image's `/Interpolate` viewer hint is
+preserved on the replacement image XObject (image8 and the RGBA/Gray alpha
+paths); an absent hint stays absent.  A replacement draw with a flipped CTM
+keeps the original `q ... cm` placement bytes and only renames the draw
+token, so the samples are not flipped behind the caller's back.
+The EXIF-tagged baseline JPEG fixture `scan-exif-gray.pdf` (APP1 Exif
+Orientation = 6, rotate 90 CW) reads byte-identically to its untagged
+reference `scan-skew-dct-gray.pdf` (160x120 stored orientation), and
+`quirewise_pdf_edit_scan_exif` pins detect/preview/apply/undo and image8
+replacement on it.
+
 `qw_pdf_edit_delete_draw()` removes one draw's visible painting for any
 enumerated direct draw (including unsupported image kinds — no image decode is
 needed). Only the target `/Name Do` bytes are replaced by equal-length spaces,
@@ -478,7 +724,14 @@ payload size, footer size 64, ABI word bits, IEEE CRC-32 over the whole blob
 with the CRC field treated as zero, reserved zeros); base PDF bytes; 32-byte
 event headers (`type`, `width`, `height`, reserved, `instance_id`,
 `data_size`) with event types grayscale=1, replace=2, delete=3, replace-all=4,
-undo=5, redo=6, history-limit=7; RGBA replace events carry
+undo=5, redo=6, history-limit=7, page-rotate=8, draw-rotate=9,
+replace-alpha=10, replace-gray-alpha=11, page-boxes=12 and
+replace-image8=13; a page-boxes event
+carries 72 data bytes (u32 page index, u32 flags, f64 MediaBox[4], f64
+CropBox[4]) replayed through the same COW page-box helper; a replace-image8
+event carries `width*height*components` sample bytes prefixed by two bytes
+`[components, encoding]` (data_size = 2 + width*height*components) and is
+replayed through the same image8 replacement API, and RGBA replace events carry
 `width*height*4` raw RGBA bytes, history-limit events carry the new bound in
 `data_size`, and all other event fields are canonical zeros. A 64-byte footer
 of eight u64 values stores limit, undo depth, redo depth, state count,
