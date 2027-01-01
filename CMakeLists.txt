@@ -145,15 +145,7 @@ if(NOT TARGET Quirewise::Jp2)
         find_package(QuirewiseJp2 CONFIG REQUIRED)
     endif()
 endif()
-# BMP images are decoded by the standalone BMP/DIB package; the writer uses
-# its strict PDF compatibility profile.
-if(NOT TARGET Quirewise::Bmp)
-    if(QUIREWISE_BMP_SOURCE_DIR)
-        add_subdirectory("${QUIREWISE_BMP_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/quirewise-bmp")
-    else()
-        find_package(QuirewiseBmp CONFIG REQUIRED)
-    endif()
-endif()
+include(cmake/pdf_bmp_dependency.cmake)
 
 if(QUIREWISE_PDF_BUILD_IR OR QUIREWISE_PDF_BUILD_PAGED)
     if(NOT TARGET Quirewise::Ir)
@@ -629,6 +621,10 @@ if(BUILD_TESTING)
             QUIREWISE_PDF_USE_UAX14_LINE_BREAK=1)
     endif()
     add_test(NAME quirewise_pdf_write COMMAND quirewise_pdf_write_test)
+
+    add_executable(quirewise_pdf_bmp_strict_test tests/pdf_bmp_strict_test.c)
+    target_link_libraries(quirewise_pdf_bmp_strict_test PRIVATE Quirewise::Pdf)
+    add_test(NAME quirewise_pdf_bmp_strict COMMAND quirewise_pdf_bmp_strict_test)
 
     add_executable(quirewise_pdf_flow_fallback_test tests/pdf_flow_fallback_test.c)
     target_compile_features(quirewise_pdf_flow_fallback_test PRIVATE c_std_11)

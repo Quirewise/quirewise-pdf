@@ -3737,73 +3737,6 @@ static void check_uax14_line_breaks(void) {
 }
 #endif
 
-/* A rejected BMP keeps the placeholder fallback: the write succeeds, the
- * report carries exactly the pdf/image_not_embedded warning class, no image
- * XObject is emitted and the A4 placeholder page is used. */
-static void check_bmp_rejected(const uint8_t *bmp, size_t bmp_size) {
-    QwError error;
-    QwDocumentBuilder *builder;
-    QwDocument *document;
-    QwSection *section;
-    QwBlock *block;
-    QwImage image;
-    QwBuffer output;
-    QwSink sink;
-    QwWriteOptions options;
-    QwReport *report;
-    int status = 0;
-    size_t i;
-    int saw_warning = 0;
-
-    qw_error_clear(&error);
-    builder = qw_document_builder_create(&error);
-    CHECK(builder != NULL);
-    if (builder == NULL) return;
-    section = qw_builder_add_flow_section(builder);
-    CHECK(section != NULL);
-    block = section != NULL
-                ? qw_flow_section_add_block(section, QW_BLOCK_FIGURE)
-                : NULL;
-    CHECK(block != NULL);
-    memset(&image, 0, sizeof(image));
-    image.href = qw_arena_strdup(qw_document_builder_arena(builder),
-                                 "media/bmp.bmp");
-    image.alt = qw_arena_strdup(qw_document_builder_arena(builder), "BMP");
-    image.media_type = qw_arena_strdup(qw_document_builder_arena(builder),
-                                       "image/bmp");
-    image.data = bmp;
-    image.size = bmp_size;
-    image.pixel_width = 2;
-    image.pixel_height = 2;
-    CHECK(block != NULL &&
-          qw_block_set_figure(block, &image, NULL) == QW_STATUS_OK);
-    document = qw_document_builder_finish(builder, &error);
-    CHECK(document != NULL);
-    if (document == NULL) return;
-    qw_buffer_init(&output);
-    qw_write_options_init(&options);
-    report = qw_report_create();
-    CHECK(report != NULL);
-    CHECK(qw_sink_memory(&output, &sink) == QW_STATUS_OK);
-    status = qw_write(document, "pdf", &options, &sink, report);
-    qw_sink_close(&sink);
-    CHECK(status == QW_STATUS_OK);
-    CHECK(output.size > 0u);
-    for (i = 0; report != NULL && i < qw_report_warning_count(report); i++) {
-        const QwWarning *warning = qw_report_warning(report, i);
-        if (warning != NULL && warning->code != NULL &&
-            strcmp(warning->code, "pdf/image_not_embedded") == 0) {
-            saw_warning = 1;
-        }
-    }
-    CHECK(saw_warning);
-    CHECK(!buffer_contains(&output, "/Subtype /Image"));
-    CHECK(buffer_contains(&output, "/MediaBox [0 0 595 842]"));
-    if (report != NULL) qw_report_destroy(report);
-    qw_buffer_free(&output);
-    qw_document_free(document);
-}
-
 static void check_bmp_embedding_dims(const uint8_t *bmp, size_t bmp_size,
                                      unsigned width, unsigned height,
                                      const uint8_t *expected,
@@ -3955,8 +3888,6 @@ static void check_bmp_embedding(void) {
             0x44, 0x55, 0x66, 0x11, 0x22, 0x33};
         check_bmp_embedding_data(bmp_rle8, sizeof(bmp_rle8), bmp_rle8_rgb,
                                  sizeof(bmp_rle8_rgb));
-        /* Truncated RLE8 (no end-of-bitmap opcode) is rejected. */
-        check_bmp_rejected(bmp_rle8, sizeof(bmp_rle8) - 2u);
     }
     {
         static const uint8_t bmp_rle8_delta[78] = {
@@ -4119,15 +4050,6 @@ static void check_bmp_embedding(void) {
                                  sizeof(bmp_bitfields16),
                                  bmp_bitfields16_rgb,
                                  sizeof(bmp_bitfields16_rgb));
-        {
-            uint8_t overlap[sizeof(bmp_bitfields16)];
-            memcpy(overlap, bmp_bitfields16, sizeof(overlap));
-            overlap[58] = 0xf8u; /* G mask overlaps R/B masks */
-            overlap[59] = 0x00u;
-            overlap[60] = 0x00u;
-            overlap[61] = 0x00u;
-            check_bmp_rejected(overlap, sizeof(overlap));
-        }
     }
     {
         static const uint8_t bmp_bitfields32[82] = {
@@ -4168,44 +4090,6 @@ static void check_bmp_embedding(void) {
                                  sizeof(bmp_bitfields32_v2),
                                  bmp_bitfields32_v2_rgb,
                                  sizeof(bmp_bitfields32_v2_rgb));
-        {
-            uint8_t alpha_mask[86];
-            memset(alpha_mask, 0, sizeof(alpha_mask));
-            memcpy(alpha_mask, bmp_bitfields32_v2,
-                   sizeof(bmp_bitfields32_v2));
-            alpha_mask[14] = 56u; /* V3 header: alpha mask at offset 66 */
-            alpha_mask[10] = 70u; /* pixel offset after the alpha mask */
-            alpha_mask[11] = 0u;
-            alpha_mask[12] = 0u;
-            alpha_mask[13] = 0u;
-            memmove(alpha_mask + 70, bmp_bitfields32_v2 + 66, 16u);
-            alpha_mask[66] = 0x00u;
-            alpha_mask[67] = 0x00u;
-            alpha_mask[68] = 0x00u;
-            alpha_mask[69] = 0xffu; /* 0xff000000 alpha mask: rejected */
-            check_bmp_rejected(alpha_mask, sizeof(alpha_mask));
-        }
-    }
-    /* Strict PDF profile rejections keep the placeholder fallback: a 16-bit
-     * BI_RGB image, a truncated header and a non-BM buffer must all stay off
-     * the image XObject path. The RLE, BITFIELDS-overlap and V3-alpha-mask
-     * rejections live next to their fixtures below. */
-    {
-        uint8_t truncated_header[20];
-        uint8_t rgb16[sizeof(qw_test_bmp)];
-        uint8_t non_bmp[sizeof(qw_test_bmp)];
-
-        memcpy(truncated_header, qw_test_bmp, sizeof(truncated_header));
-        check_bmp_rejected(truncated_header, sizeof(truncated_header));
-
-        memcpy(rgb16, qw_test_bmp, sizeof(rgb16));
-        rgb16[28] = 0x10u; /* bpp 16 with BI_RGB: rejected by the strict PDF set */
-        rgb16[29] = 0x00u;
-        check_bmp_rejected(rgb16, sizeof(rgb16));
-
-        memcpy(non_bmp, qw_test_bmp, sizeof(non_bmp));
-        non_bmp[0] = 'X';
-        check_bmp_rejected(non_bmp, sizeof(non_bmp));
     }
 }
 
