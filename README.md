@@ -139,6 +139,11 @@ viewer preference, not a permission bit.
   gray+alpha PNGs are composited (16-bit inputs stay 16-bit and lossless);
   Adam7 interlaced PNGs are de-interlaced before embedding (including
   1/2/4-bit packed samples).
+  BMP decoding is delegated to the standalone `quirewise-bmp` package through
+  its strict PDF compatibility profile (`QW_BMP_DECODE_MODE_PDF`), which
+  preserves the accept/reject set and output bytes described here. The PDF
+  writer never encodes BMP; "write" here means embedding decoded RGB into the
+  PDF image XObject.
   Uncompressed BI_RGB BMP images at 1/4/8/24/32 bits (bottom-up or top-down,
   with 4-byte-padded rows) are converted to raw `/DeviceRGB` samples;
   1/4/8-bit palettes expand BGR0 entries, and 32-bit samples with any nonzero
@@ -1002,9 +1007,12 @@ operand or record limits) set `QW_PDF_PAGE_FLAG2_ANALYSIS_INCOMPLETE`; resource
 limits that abort analysis report `pdf/page/limit` with status
 `RESOURCE_LIMIT` rather than an out-of-memory token.
 
-PNG decoding for 8-bit-and-below images is delegated to `quirewise-png`;
-16-bit components, tRNS/alpha compositing over white, CCITT/JBIG2 bilevel
-images and JPEG pass-through remain in the PDF writer.
+PNG decoding for 8-bit-and-below images is delegated to `quirewise-png`
+(16-bit PNG components, tRNS/alpha compositing over white, CCITT/JBIG2
+bilevel images and JPEG pass-through remain in the PDF writer). BMP files
+are decoded by `quirewise-bmp` in its strict PDF profile; the page layout,
+object numbering/deduplication, white compositing and placeholder fallback
+remain in the PDF writer.
 
 ## Unified layout, page analysis and font policy
 

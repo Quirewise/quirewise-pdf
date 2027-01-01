@@ -10,6 +10,7 @@ find_dependency(QuirewiseCcitt CONFIG)
 find_dependency(QuirewiseJpeg CONFIG)
 find_dependency(QuirewisePng CONFIG)
 find_dependency(QuirewiseJp2 CONFIG)
+find_dependency(QuirewiseBmp CONFIG)
 
 @QW_PDF_IR_FIND_DEPENDENCY@
 @QW_PDF_GEOMETRY_FIND_DEPENDENCY@

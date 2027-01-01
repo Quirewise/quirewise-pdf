@@ -145,6 +145,15 @@ if(NOT TARGET Quirewise::Jp2)
         find_package(QuirewiseJp2 CONFIG REQUIRED)
     endif()
 endif()
+# BMP images are decoded by the standalone BMP/DIB package; the writer uses
+# its strict PDF compatibility profile.
+if(NOT TARGET Quirewise::Bmp)
+    if(QUIREWISE_BMP_SOURCE_DIR)
+        add_subdirectory("${QUIREWISE_BMP_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/quirewise-bmp")
+    else()
+        find_package(QuirewiseBmp CONFIG REQUIRED)
+    endif()
+endif()
 
 if(QUIREWISE_PDF_BUILD_IR OR QUIREWISE_PDF_BUILD_PAGED)
     if(NOT TARGET Quirewise::Ir)
@@ -415,7 +424,7 @@ target_include_directories(quirewise_pdf
 target_link_libraries(quirewise_pdf
     PUBLIC Quirewise::Core Quirewise::Types Quirewise::Deflate Quirewise::Crypto
            Quirewise::Jbig2 Quirewise::Ccitt Quirewise::Jpeg Quirewise::Png
-           Quirewise::Jp2)
+           Quirewise::Jp2 Quirewise::Bmp)
 if(QUIREWISE_PDF_USE_GEOMETRY)
     target_link_libraries(quirewise_pdf PRIVATE Quirewise::Geometry)
     target_compile_definitions(quirewise_pdf PRIVATE QUIREWISE_PDF_USE_GEOMETRY=1)
